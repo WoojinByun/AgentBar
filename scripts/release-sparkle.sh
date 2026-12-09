@@ -147,10 +147,14 @@ if [ -n "$HIGHEST" ] && ! version_gt "$VERSION" "$HIGHEST"; then
     fail "새 버전 $VERSION 이 기존 최신 태그 v$HIGHEST 보다 높아야 합니다."
 fi
 
-# 서명 인증서: p12 를 임시 키체인에 가져온다 (로그인 키체인 · 검색 목록은 건드리지 않는다)
+# 서명 인증서: p12 를 임시 키체인에 가져온다 (로그인 키체인은 건드리지 않는다)
 WORK="$(mktemp -d)"
 SIGN_KEYCHAIN=""
+ORIGINAL_SEARCH_LIST=()
 cleanup() {
+    if [ ${#ORIGINAL_SEARCH_LIST[@]} -gt 0 ]; then
+        security list-keychains -d user -s "${ORIGINAL_SEARCH_LIST[@]}" >/dev/null 2>&1 || true
+    fi
     if [ -n "$SIGN_KEYCHAIN" ]; then
         security delete-keychain "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
     fi
@@ -174,6 +178,29 @@ if [ -f "$SIGN_P12" ]; then
         awk '/^ *1\) / { print $2; exit }')"
     [ -n "$IDENTITY" ] || fail "$SIGN_P12 에 코드 서명 인증서가 없습니다."
     IDENTITY_LABEL="$(security find-identity -p codesigning "$SIGN_KEYCHAIN" | awk -F'"' '/^ *1\) / { print $2; exit }')"
+    security find-identity -p codesigning "$SIGN_KEYCHAIN" | sed -n '1,4p'
+
+    # 실제로 서명되는지 미리 확인한다. 로컬에서는 --keychain 만으로 되지만, CI(GitHub macOS 러너)에서는
+    # 임시 키체인이 검색 목록에 없으면 codesign 이 "no identity found" 를 낸다.
+    can_sign() {
+        cp /usr/bin/true "$WORK/probe"
+        codesign --force --sign "$IDENTITY" --keychain "$SIGN_KEYCHAIN" "$WORK/probe" >"$WORK/probe.log" 2>&1
+    }
+    if ! can_sign; then
+        echo "note: codesign 이 임시 키체인의 인증서를 찾지 못했습니다 ($(tail -1 "$WORK/probe.log")). 검색 목록에 추가합니다."
+        while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line#\"}"
+            ORIGINAL_SEARCH_LIST+=("${line%\"}")
+        done < <(security list-keychains -d user)
+        security list-keychains -d user -s "$SIGN_KEYCHAIN" "${ORIGINAL_SEARCH_LIST[@]}"
+        if ! can_sign && [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+            echo "note: 여전히 서명하지 못했습니다 ($(tail -1 "$WORK/probe.log")). CI 에서만 인증서를 코드 서명용으로 신뢰 설정합니다."
+            security find-certificate -c "$IDENTITY_LABEL" -p "$SIGN_KEYCHAIN" > "$WORK/cert.pem"
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$SIGN_KEYCHAIN" "$WORK/cert.pem"
+        fi
+        can_sign || fail "codesign 이 인증서 $IDENTITY 로 서명하지 못했습니다: $(cat "$WORK/probe.log")"
+    fi
 else
     IDENTITY="${SIGN_IDENTITY:-}"
     [ -n "$IDENTITY" ] || fail "서명 인증서가 없습니다: $SIGN_P12 (scripts/make-cert.sh) 또는 SIGN_IDENTITY 를 지정하세요.
