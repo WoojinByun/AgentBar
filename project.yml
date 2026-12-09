@@ -59,7 +59,7 @@ targets:
         COMBINE_HIDPI_IMAGES: YES
         SWIFT_STRICT_CONCURRENCY: complete
         CODE_SIGN_STYLE: Automatic
-        MARKETING_VERSION: "0.5"
+        MARKETING_VERSION: "0.6"
         CURRENT_PROJECT_VERSION: "1"
       configs:
         Debug:

@@ -1,0 +1,112 @@
+name: Release
+
+# Builds, signs and publishes a Sparkle update when a version tag (vX.Y or vX.Y.Z) is pushed.
+# The tag must point at a commit already on main (build number = commit count on main).
+# workflow_dispatch with publish=false is a dry run: it builds, signs and uploads the zip + appcast as a
+# workflow artifact without creating a release.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without the v prefix (e.g. 0.6). For publish=true the tag v<version> must exist."
+        required: true
+      publish:
+        description: "Create the GitHub release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            publish=1
+          else
+            version="${INPUT_VERSION#v}"
+            if [ "$INPUT_PUBLISH" = "true" ]; then publish=1; else publish=0; fi
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Invalid version '$version'"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # Full history: CFBundleVersion = git rev-list --count HEAD, and tags for release notes.
+          fetch-depth: 0
+          ref: ${{ steps.version.outputs.publish == '1' && format('refs/tags/v{0}', steps.version.outputs.version) || github.ref }}
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          sw_vers
+
+      - name: Write signing material
+        env:
+          SIGNING_P12_BASE64: ${{ secrets.AGENTBAR_SIGNING_P12_BASE64 }}
+          SIGNING_P12_PASSWORD: ${{ secrets.AGENTBAR_SIGNING_P12_PASSWORD }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.AGENTBAR_SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SIGNING_P12_BASE64 SIGNING_P12_PASSWORD SPARKLE_ED_PRIVATE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository secret AGENTBAR_$name is not set (scripts/set-release-secrets.sh)"
+              exit 1
+            fi
+          done
+          dir="$RUNNER_TEMP/agentbar-release"
+          mkdir -m 700 -p "$dir"
+          umask 077
+          printf '%s' "$SIGNING_P12_BASE64" | base64 --decode > "$dir/agentbar-release-signing.p12"
+          printf '%s' "$SIGNING_P12_PASSWORD" > "$dir/p12-password.txt"
+          printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$dir/sparkle-ed25519-private.key"
+          echo "AGENTBAR_RELEASE_DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Build, sign and generate appcast
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_FROM_TAG: ${{ steps.version.outputs.publish == '1' && '1' || '0' }}
+          ALLOW_NON_MAIN: ${{ steps.version.outputs.publish == '1' && '0' || '1' }}
+          PUBLISH: ${{ steps.version.outputs.publish }}
+        run: |
+          set -euo pipefail
+          export SIGN_P12="$AGENTBAR_RELEASE_DIR/agentbar-release-signing.p12"
+          export SIGN_P12_PASSWORD_FILE="$AGENTBAR_RELEASE_DIR/p12-password.txt"
+          export SPARKLE_ED_KEY_FILE="$AGENTBAR_RELEASE_DIR/sparkle-ed25519-private.key"
+          ./scripts/release-sparkle.sh "${{ steps.version.outputs.version }}"
+
+      - name: Upload build output
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sparkle-release-${{ steps.version.outputs.version }}
+          path: build/sparkle-release/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Remove signing material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/agentbar-release"

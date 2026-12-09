@@ -2,6 +2,16 @@
 
 > 개발 기록 1–69는 [DEVLOG-archive.md](DEVLOG-archive.md)에 보관되어 있습니다.
 
+## 개발 기록 110: GitHub Actions로 릴리스 빌드·서명·게시
+
+- **핵심 변경사항**: 로컬에서 만든 빌드가 아니라 실제 사용자처럼 GitHub Releases에서 받은 앱을 쓰도록, 태그 `v*`를 push하면 `.github/workflows/release.yml`이 macOS 러너에서 빌드·서명·appcast 생성·`gh release create --latest`까지 합니다(`contents: write`, `fetch-depth: 0`, `workflow_dispatch`의 `publish=false`는 게시 없는 시험 실행). 워크플로는 로직을 복제하지 않고 `scripts/release-sparkle.sh`를 `RELEASE_FROM_TAG=1 PUBLISH=1`로 실행합니다.
+- **서명 인증서**: 로그인 키체인을 건드리지 않도록(암호 창 없음) openssl로 자체 서명 코드 서명 인증서 "AgentBar Release Signing"(20년)을 `.p12`로 만들었습니다. 릴리스 스크립트는 `.p12`를 임시 키체인에 가져와 SHA-1로 `codesign`합니다. 신뢰되지 않은 자체 서명 인증서(`CSSMERR_TP_NOT_TRUSTED`)도 `codesign`은 받아 주는 것을 확인했고, xcodebuild는 신뢰된 인증서만 쓰므로 ad-hoc으로 빌드한 뒤 새 `scripts/codesign-app.sh`가 Sparkle 구성요소(Installer.xpc, Downloader.xpc, Autoupdate, Updater.app, 프레임워크)부터 앱까지 다시 서명합니다. 지정 요구사항이 `certificate leaf = H"2aec83b9…"`(cdhash가 아님)인지 스크립트가 확인하므로 업데이트 후에도 Claude Code 키체인 `항상 허용`이 유지됩니다.
+- **Sparkle 키 교체**: 키체인의 기존 키를 내보내면 GUI 창이 뜰 수 있어, 아직 Sparkle 빌드를 배포하지 않은 지금 새 Ed25519 키로 바꿨습니다. 새 `scripts/sparkle-ed.swift`(CryptoKit)가 Sparkle 2.10.0 `--ed-key-file` 형식(32바이트 seed의 base64, `common_cli/Secret.swift`에서 확인)으로 키를 만들고 공개 키 계산·서명 검증을 합니다. Sparkle `sign_update`로 서명한 값을 이 스크립트로 검증해 형식이 같음을 확인했습니다. `SUPublicEDKey`를 `+Tgjufs4…`로 바꿨습니다.
+- **시크릿·백업**: 저장소 시크릿 `AGENTBAR_SIGNING_P12_BASE64`, `AGENTBAR_SIGNING_P12_PASSWORD`, `AGENTBAR_SPARKLE_ED_PRIVATE_KEY`를 새 `scripts/set-release-secrets.sh`로 올렸습니다. 원본은 `~/.agentbar-release/`(700/600)와 비공개 저장소 `WoojinByun/keys`의 `agentbar/`에 보관합니다.
+- **릴리스 스크립트**: `release-sparkle.sh`는 기본으로 `~/.agentbar-release/`의 `.p12`와 키 파일을 쓰고(로컬 대체 경로도 CI와 같은 인증서·키), 서명 키의 공개 키가 Info.plist와 같은지, appcast의 `length`와 `sparkle:edSignature`가 앱의 `SUPublicEDKey`로 검증되는지 확인합니다. `-destination 'generic/platform=macOS'`로 유니버설(arm64+x86_64) 빌드를 만들고, 설치 안내용으로 같은 내용의 `AgentBar.zip`도 올립니다. `make-cert.sh`·`sparkle-keys.sh`는 키체인 대신 파일을 만들도록 바꿨습니다.
+- **버전·문서**: `MARKETING_VERSION`을 0.6으로 올렸습니다(CI는 태그 버전을 주입). README에 CI 릴리스 절차, 시크릿 표, 로컬 대체 경로, 릴리스 zip 설치와 Gatekeeper(격리 속성) 안내를 적었습니다.
+- 테스트 373개 중 372개 통과, 1개 건너뜀(기존 조건부 테스트), 실패 0
+
 ## 개발 기록 109: Sparkle 자동 업데이트 추가 (Paster 방식)
 
 - **핵심 변경사항**: Paster와 같은 방식으로 Sparkle 2.10.0(정확한 버전 고정)을 Swift Package로 추가했습니다. 릴리스 빌드는 `https://github.com/WoojinByun/AgentBar/releases/latest/download/appcast.xml`을 기본 하루 한 번 확인하고, 새 버전이 있으면 Sparkle 표준 창(Install Update / Remind Me Later / Skip This Version)으로 사용자가 고르게 합니다. 처음 선택해야 할 때는 자동 확인을 켜 두어 Sparkle의 허락 요청 창을 생략합니다(Paster와 같음).

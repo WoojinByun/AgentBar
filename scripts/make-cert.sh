@@ -1,43 +1,29 @@
 #!/bin/bash
-# 최초 1회: 자체 서명 코드서명 인증서 "AgentBar Local Signing" 을 로그인 키체인에 만든다.
-# 마지막 단계(add-trusted-cert)에서 macOS 가 로그인 암호를 묻는다 (대화형).
+# 최초 1회: 릴리스 코드 서명용 자체 서명 인증서 "AgentBar Release Signing" 을 .p12 파일로 만든다.
+#   ~/.agentbar-release/agentbar-release-signing.p12   인증서 + 개인 키
+#   ~/.agentbar-release/p12-password.txt               .p12 암호
+# 키체인에는 아무것도 가져오지 않고 신뢰 설정도 하지 않는다 (암호 창 없음). release-sparkle.sh 와 CI 가
+# 임시 키체인에 가져와 서명한다. 이미 있으면 새로 만들지 않는다: 인증서가 바뀌면 지정 요구사항(DR)이 바뀌어
+# 업데이트 후 키체인 "항상 허용" 을 다시 묻는다. 백업(WoojinByun/keys 의 agentbar/)에서 복원하세요.
+# 만든 뒤 scripts/set-release-secrets.sh 로 GitHub 시크릿에 올린다.
 set -euo pipefail
 
-NAME="AgentBar Local Signing"
-KEYCHAIN="${KEYCHAIN:-$HOME/Library/Keychains/login.keychain-db}"
-OPENSSL="${OPENSSL:-openssl}"
+NAME="AgentBar Release Signing"
+DIR="${AGENTBAR_RELEASE_DIR:-$HOME/.agentbar-release}"
+P12="$DIR/agentbar-release-signing.p12"
+PASSWORD_FILE="$DIR/p12-password.txt"
+OPENSSL=/usr/bin/openssl # LibreSSL: security import 가 읽는 legacy p12 형식으로 만든다
 
+if [ -f "$P12" ]; then
+    echo "이미 있습니다: $P12 (새로 만들지 않습니다)"
+    exit 0
+fi
+
+umask 077
+mkdir -p "$DIR"
+chmod 700 "$DIR"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-
-# 신뢰된 유효 인증서가 이미 있으면 끝.
-if security find-identity -v -p codesigning "$KEYCHAIN" | grep "$NAME" >/dev/null; then
-    echo "인증서 '$NAME' 가 이미 있습니다."
-    security find-identity -v -p codesigning "$KEYCHAIN" | grep "$NAME"
-    exit 0
-fi
-
-trust_cert() {
-    echo "코드서명용으로 신뢰 설정을 추가합니다. macOS 가 로그인 암호를 물으면 입력하세요."
-    security add-trusted-cert -p codeSign -k "$KEYCHAIN" "$WORK/cert.pem"
-}
-
-finish() {
-    if ! security find-identity -v -p codesigning "$KEYCHAIN" | grep "$NAME"; then
-        echo "인증서가 아직 신뢰되지 않았습니다. scripts/make-cert.sh 를 다시 실행하고 암호 창에서 허용하세요." >&2
-        exit 1
-    fi
-    exit 0
-}
-
-# 가져오기만 하고 신뢰 단계(암호 창)를 취소한 경우: 인증서를 다시 만들지 않고 신뢰만 다시 설정한다.
-if security find-certificate -c "$NAME" "$KEYCHAIN" >/dev/null 2>&1; then
-    echo "인증서 '$NAME' 는 이미 가져왔지만 신뢰되지 않았습니다. 신뢰 설정을 다시 적용합니다."
-    security find-certificate -c "$NAME" -p "$KEYCHAIN" > "$WORK/cert.pem"
-    # 암호 창 취소 등으로 실패해도 set -e 로 죽지 않고 finish 의 안내 문구로 간다
-    trust_cert || true
-    finish
-fi
 
 cat > "$WORK/cert.cnf" <<CNF
 [ req ]
@@ -50,23 +36,18 @@ CN = $NAME
 basicConstraints = critical, CA:false
 keyUsage = critical, digitalSignature
 extendedKeyUsage = critical, codeSigning
+subjectKeyIdentifier = hash
 CNF
 
 "$OPENSSL" req -x509 -newkey rsa:2048 -nodes -days 7300 \
-    -keyout "$WORK/key.pem" -out "$WORK/cert.pem" -config "$WORK/cert.cnf"
-
-# OpenSSL 3 이상의 기본 p12 암호화(AES/PBKDF2)는 security import 가 읽지 못하므로 -legacy 를 쓴다.
-# macOS 기본 /usr/bin/openssl (LibreSSL) 은 원래 legacy 형식이라 옵션이 필요 없다.
-LEGACY_FLAG=""
-case "$("$OPENSSL" version)" in
-    OpenSSL*) LEGACY_FLAG="-legacy" ;;
-esac
-P12_PASSWORD="$(uuidgen)"
-"$OPENSSL" pkcs12 -export $LEGACY_FLAG -name "$NAME" \
+    -keyout "$WORK/key.pem" -out "$WORK/cert.pem" -config "$WORK/cert.cnf" 2>/dev/null
+uuidgen | tr -d '\n' > "$PASSWORD_FILE"
+"$OPENSSL" pkcs12 -export -name "$NAME" \
     -inkey "$WORK/key.pem" -in "$WORK/cert.pem" \
-    -out "$WORK/cert.p12" -passout "pass:$P12_PASSWORD"
+    -out "$P12" -passout "file:$PASSWORD_FILE"
+cp "$WORK/cert.pem" "$DIR/cert.pem"
+chmod 600 "$P12" "$PASSWORD_FILE" "$DIR/cert.pem"
 
-security import "$WORK/cert.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign
-
-trust_cert || true
-finish
+echo "만들었습니다: $P12"
+"$OPENSSL" x509 -in "$DIR/cert.pem" -noout -subject -enddate -fingerprint -sha1
+echo "백업하고(WoojinByun/keys 의 agentbar/) scripts/set-release-secrets.sh 로 GitHub 시크릿에 올리세요."
