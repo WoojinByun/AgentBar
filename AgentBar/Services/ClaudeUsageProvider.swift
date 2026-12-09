@@ -13,9 +13,12 @@ struct ClaudeOAuthToken: Decodable, Sendable {
 
 struct ClaudeUsageResponse: Decodable, Sendable {
     private let windows: [String: ClaudeUsageWindow]
+    /// Model-scoped weekly limits from the `limits` array, in response order.
+    let scopedWeeklyLimits: [ClaudeScopedLimit]
 
-    init(windows: [String: ClaudeUsageWindow] = [:]) {
+    init(windows: [String: ClaudeUsageWindow] = [:], scopedWeeklyLimits: [ClaudeScopedLimit] = []) {
         self.windows = windows
+        self.scopedWeeklyLimits = scopedWeeklyLimits
     }
 
     init(from decoder: Decoder) throws {
@@ -28,6 +31,11 @@ struct ClaudeUsageResponse: Decodable, Sendable {
             }
         }
         self.windows = parsed
+
+        let limits = DynamicCodingKey(stringValue: "limits").flatMap {
+            try? container.decodeIfPresent([LossyLimit].self, forKey: $0)
+        } ?? []
+        self.scopedWeeklyLimits = limits.compactMap { $0.value?.scopedWeeklyLimit }
     }
 
     func mergedWindow(for baseKey: String) -> ClaudeUsageWindow? {
@@ -61,6 +69,54 @@ struct ClaudeUsageResponse: Decodable, Sendable {
 struct ClaudeUsageWindow: Decodable, Sendable {
     let utilization: Double
     let resets_at: String?
+}
+
+/// A weekly limit that applies to one model only. The usage API reports it in
+/// `limits` as `{"kind": "weekly_scoped", "percent": 17, "resets_at": "...",
+/// "scope": {"model": {"id": null, "display_name": "Fable"}}}`; the top-level
+/// `seven_day_<model>` keys stay null for it.
+struct ClaudeScopedLimit: Equatable, Sendable {
+    /// The model's display name, used as the row label (e.g. "Fable").
+    let label: String
+    let utilization: Double
+    let resetsAt: String?
+
+    var window: ClaudeUsageWindow { ClaudeUsageWindow(utilization: utilization, resets_at: resetsAt) }
+}
+
+/// One entry of the usage API's `limits` array.
+struct ClaudeUsageLimit: Decodable, Sendable {
+    struct Scope: Decodable, Sendable {
+        struct Model: Decodable, Sendable {
+            let display_name: String?
+        }
+        let model: Model?
+    }
+
+    let kind: String?
+    let percent: Double?
+    let percent_precise: Double?
+    let resets_at: String?
+    let scope: Scope?
+
+    var scopedWeeklyLimit: ClaudeScopedLimit? {
+        guard kind == "weekly_scoped",
+              let name = scope?.model?.display_name?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty,
+              let utilization = percent ?? percent_precise else {
+            return nil
+        }
+        return ClaudeScopedLimit(label: name, utilization: utilization, resetsAt: resets_at)
+    }
+}
+
+/// Decodes an array element without failing the whole array on one bad entry.
+private struct LossyLimit: Decodable {
+    let value: ClaudeUsageLimit?
+
+    init(from decoder: Decoder) throws {
+        value = try? ClaudeUsageLimit(from: decoder)
+    }
 }
 
 // MARK: - Accounts
@@ -188,6 +244,8 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
     private let now: @Sendable () -> Date
     private let statusLineSnapshot: (@Sendable (ClaudeAccount) -> ClaudeStatusLineSnapshot?)?
     private let accountOrganization: @Sendable (ClaudeAccount) -> String?
+    /// Nil disables the scoped-limit API refresh on the statusline path.
+    private let scopedRefreshInterval: TimeInterval?
 
     static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage")!
 
@@ -216,7 +274,8 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         accountIndex: Int? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         statusLineSnapshot: (@Sendable (ClaudeAccount) -> ClaudeStatusLineSnapshot?)? = nil,
-        accountOrganization: (@Sendable (ClaudeAccount) -> String?)? = nil
+        accountOrganization: (@Sendable (ClaudeAccount) -> String?)? = nil,
+        scopedRefreshInterval: TimeInterval? = ClaudeUsageProvider.scopedLimitsRefreshInterval
     ) {
         self.session = session
         self.credentialProvider = credentialProvider ?? { Self.readToken(for: account) }
@@ -226,6 +285,7 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         self.now = now
         self.statusLineSnapshot = statusLineSnapshot
         self.accountOrganization = accountOrganization ?? { $0.organizationUUID() }
+        self.scopedRefreshInterval = scopedRefreshInterval
     }
 
     /// Shown only when several accounts are configured or the user named this one.
@@ -245,7 +305,9 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         // so a recent one costs no request to the heavily rate-limited usage API.
         if let snapshot = statusLineSnapshot?(account),
            let usage = usageFromStatusLine(snapshot) {
-            return usage
+            // The statusline has no model-scoped limits; refresh those from the API now and then.
+            let scoped = await refreshScopedLimitsIfDue() ?? cachedScopedMetrics(now: now())
+            return usage.withExtraUsage(scoped)
         }
 
         guard let token = credentialProvider() else {
@@ -255,43 +317,17 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
             return try cachedOrThrow(APIError.unauthorized)
         }
 
-        // Persisted per account so a provider rebuild doesn't skip the backoff.
-        if let until = defaults.object(forKey: cacheKey("rateLimitedUntil")) as? Double,
-           now().timeIntervalSince1970 < until {
+        if isRateLimited() {
             return try cachedOrThrow(APIError.rateLimited)
         }
 
-        var request = URLRequest(url: Self.usageURL, timeoutInterval: 10)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-
         let usageResponse: ClaudeUsageResponse
         do {
-            let (data, response) = try await session.data(for: request)
-
-            guard let httpResponse = response as? HTTPURLResponse else {
-                return try cachedOrThrow(APIError.invalidResponse)
-            }
-
-            if httpResponse.statusCode == 429 {
-                recordRateLimit(retryAfter: httpResponse.value(forHTTPHeaderField: "Retry-After"))
-                return try cachedOrThrow(APIError.rateLimited)
-            }
-
-            guard (200...299).contains(httpResponse.statusCode) else {
-                let error: APIError = httpResponse.statusCode == 401
-                    ? .unauthorized : .httpError(httpResponse.statusCode)
-                return try cachedOrThrow(error)
-            }
-
-            clearRateLimit()
-            defaults.set(now().timeIntervalSince1970, forKey: cacheKey("savedAt"))
-
-            usageResponse = (try? JSONDecoder().decode(ClaudeUsageResponse.self, from: data))
-                ?? ClaudeUsageResponse()
+            usageResponse = try await requestUsage(token: token)
         } catch {
             return try cachedOrThrow(error)
         }
+        defaults.set(now().timeIntervalSince1970, forKey: cacheKey("savedAt"))
 
         let fiveHour = resolveMetric(
             window: usageResponse.mergedWindow(for: "five_hour"),
@@ -301,6 +337,7 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
             window: usageResponse.mergedWindow(for: "seven_day"),
             cacheKey: cacheKey("sevenDay")
         )
+        let scoped = resolveScopedMetrics(usageResponse.scopedWeeklyLimits)
 
         let planName = (defaults.string(forKey: "claudePlan")
             .flatMap { ClaudePlan(rawValue: $0) } ?? .pro).rawValue
@@ -313,8 +350,95 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
             isAvailable: true,
             planName: planName,
             accountLabel: accountLabel,
-            accountIndex: accountIndex
+            accountIndex: accountIndex,
+            extraUsage: scoped
         )
+    }
+
+    /// Persisted per account so a provider rebuild doesn't skip the backoff.
+    private func isRateLimited() -> Bool {
+        guard let until = defaults.object(forKey: cacheKey("rateLimitedUntil")) as? Double else { return false }
+        return now().timeIntervalSince1970 < until
+    }
+
+    /// Calls the usage API once. Records 429 backoff and the scoped-limit fetch time;
+    /// throws `APIError` for non-2xx answers. An undecodable 2xx body yields an empty response.
+    private func requestUsage(token: String) async throws -> ClaudeUsageResponse {
+        var request = URLRequest(url: Self.usageURL, timeoutInterval: 10)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+        defaults.set(now().timeIntervalSince1970, forKey: cacheKey("scopedFetchedAt"))
+
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIError.invalidResponse
+        }
+        if httpResponse.statusCode == 429 {
+            recordRateLimit(retryAfter: httpResponse.value(forHTTPHeaderField: "Retry-After"))
+            throw APIError.rateLimited
+        }
+        guard (200...299).contains(httpResponse.statusCode) else {
+            throw httpResponse.statusCode == 401 ? APIError.unauthorized : APIError.httpError(httpResponse.statusCode)
+        }
+        clearRateLimit()
+        return (try? JSONDecoder().decode(ClaudeUsageResponse.self, from: data)) ?? ClaudeUsageResponse()
+    }
+
+    // MARK: - Model-scoped weekly limits
+
+    /// While the statusline supplies 5h/7d, the usage API is asked at most this often
+    /// for the model-scoped weekly limits the statusline does not carry.
+    static let scopedLimitsRefreshInterval: TimeInterval = 5 * 60
+
+    /// Fetches scoped limits when the last API attempt is older than the refresh interval.
+    /// Returns nil when no fetch was due or it failed; callers then use the cache.
+    private func refreshScopedLimitsIfDue() async -> [NamedUsageMetric]? {
+        guard let interval = scopedRefreshInterval else { return nil }
+        let now = self.now()
+        if let last = defaults.object(forKey: cacheKey("scopedFetchedAt")) as? Double {
+            let elapsed = now.timeIntervalSince1970 - last
+            if elapsed >= 0, elapsed < interval { return nil }
+        }
+        guard !isRateLimited(), let token = credentialProvider() else { return nil }
+        guard let response = try? await requestUsage(token: token) else { return nil }
+        return resolveScopedMetrics(response.scopedWeeklyLimits)
+    }
+
+    /// Resolves each reported scoped limit through the same cache rules as 5h/7d. A limit
+    /// missing from this response keeps its row while its cached value is still valid.
+    private func resolveScopedMetrics(_ limits: [ClaudeScopedLimit]) -> [NamedUsageMetric] {
+        let now = self.now()
+        var result: [NamedUsageMetric] = []
+        var labels: [String] = []
+        for limit in limits where !labels.contains(limit.label) {
+            labels.append(limit.label)
+            let metric = resolveMetric(window: limit.window, cacheKey: scopedCacheKey(limit.label))
+            result.append(NamedUsageMetric(label: limit.label, metric: metric))
+        }
+        for label in storedScopedLabels() where !labels.contains(label) {
+            guard let cached = validCachedMetric(forKey: scopedCacheKey(label), now: now) else { continue }
+            labels.append(label)
+            result.append(NamedUsageMetric(label: label, metric: cached))
+        }
+        defaults.set(labels, forKey: cacheKey("scopedLabels"))
+        return result
+    }
+
+    private func cachedScopedMetrics(now: Date) -> [NamedUsageMetric] {
+        storedScopedLabels().compactMap { label in
+            validCachedMetric(forKey: scopedCacheKey(label), now: now)
+                .map { NamedUsageMetric(label: label, metric: $0) }
+        }
+    }
+
+    private func storedScopedLabels() -> [String] {
+        defaults.stringArray(forKey: cacheKey("scopedLabels")) ?? []
+    }
+
+    /// "Fable" -> `claudeUsageCache.fable` (per-account prefix as for 5h/7d).
+    private func scopedCacheKey(_ label: String) -> String {
+        let slug = label.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
+        return cacheKey(slug)
     }
 
     // MARK: - Statusline snapshots
@@ -387,8 +511,9 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         let now = self.now()
         let fiveHour = validCachedMetric(forKey: cacheKey("fiveHour"), now: now)
         let sevenDay = validCachedMetric(forKey: cacheKey("sevenDay"), now: now)
+        let scoped = cachedScopedMetrics(now: now)
 
-        guard fiveHour != nil || sevenDay != nil else { throw error }
+        guard fiveHour != nil || sevenDay != nil || !scoped.isEmpty else { throw error }
 
         let zeroPercent = UsageMetric(used: 0, total: 100, unit: .percent, resetTime: nil)
         let planName = (defaults.string(forKey: "claudePlan")
@@ -410,7 +535,8 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
                 ? "Rate limited — showing last known usage"
                 : "Update failed — showing last known usage",
             accountLabel: accountLabel,
-            accountIndex: accountIndex
+            accountIndex: accountIndex,
+            extraUsage: scoped
         )
     }
 

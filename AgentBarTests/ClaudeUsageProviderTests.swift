@@ -818,6 +818,136 @@ final class ClaudeUsageProviderTests: XCTestCase {
         XCTAssertEqual(dropped.weeklyUsage?.used, 7)
     }
 
+    // MARK: - Model-scoped weekly limits (Fable)
+
+    /// Shape observed from the live API on 2026-12-09: the Fable limit is only in `limits`.
+    private static func scopedUsageJSON(fiveHour: Double = 36, sevenDay: Double = 75, fable: Double? = 17) -> Data {
+        let fableEntry = fable.map { """
+            ,{"kind": "weekly_scoped", "group": "weekly", "percent": \($0), "severity": "normal",
+              "resets_at": "2099-01-03T15:00:00.305155+00:00",
+              "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null},
+              "is_active": false, "percent_precise": 16.2}
+            """ } ?? ""
+        return Data("""
+        {
+            "five_hour": {"utilization": \(fiveHour), "utilization_precise": 35.7, "resets_at": "2099-01-01T05:00:00.304970+00:00", "limit_dollars": null},
+            "seven_day": {"utilization": \(sevenDay), "utilization_precise": 74.1, "resets_at": "2099-01-03T15:00:00.304990+00:00", "limit_dollars": null},
+            "seven_day_opus": null,
+            "seven_day_omelette": null,
+            "extra_usage": {"is_enabled": false, "utilization": null},
+            "limits": [
+                {"kind": "session", "group": "session", "percent": \(fiveHour), "resets_at": "2099-01-01T05:00:00.304970+00:00", "scope": null},
+                {"kind": "weekly_all", "group": "weekly", "percent": \(sevenDay), "resets_at": "2099-01-03T15:00:00.304990+00:00", "scope": null},
+                {"kind": "weekly_scoped", "percent": 5, "scope": {"model": null, "surface": {"display_name": "Cowork"}}},
+                {"kind": "mystery", "percent": "not a number"}
+                \(fableEntry)
+            ],
+            "weekly_scoped_shares": [{"limit_index": 2, "used_percent_of_weekly": 9}]
+        }
+        """.utf8)
+    }
+
+    func testParsesModelScopedWeeklyLimitAsExtraRow() async throws {
+        let defaults = makeDefaultsSuite()
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(), statusCode: 200)
+        let provider = ClaudeUsageProvider(
+            session: MockURLProtocol.session(),
+            credentialProvider: { "test-token" },
+            defaults: defaults
+        )
+
+        let usage = try await provider.fetchUsage()
+
+        XCTAssertEqual(usage.fiveHourUsage.used, 36)
+        XCTAssertEqual(usage.weeklyUsage?.used, 75, "the Fable limit must not fold into the overall 7d")
+        XCTAssertEqual(usage.extraUsage.map(\.label), ["Fable"])
+        let fable = try XCTUnwrap(usage.extraUsage.first?.metric)
+        XCTAssertEqual(fable.used, 17)
+        XCTAssertEqual(fable.unit, .percent)
+        XCTAssertEqual(fable.resetTime, DateUtils.parseISO8601("2099-01-03T15:00:00.305155+00:00"))
+    }
+
+    func testResponseWithoutLimitsHasNoExtraRows() async throws {
+        let defaults = makeDefaultsSuite()
+        MockURLProtocol.stubResponse(data: Self.usageJSON(fiveHour: 1, sevenDay: 2), statusCode: 200)
+        let provider = ClaudeUsageProvider(
+            session: MockURLProtocol.session(),
+            credentialProvider: { "test-token" },
+            defaults: defaults
+        )
+
+        let usage = try await provider.fetchUsage()
+        XCTAssertTrue(usage.extraUsage.isEmpty)
+    }
+
+    func testScopedLimitSurvivesRateLimitAndMissingEntry() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Date(timeIntervalSince1970: 2_000_000_000))
+        let provider = makeClockedProvider(defaults: defaults, clock: clock)
+
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(fable: 40), statusCode: 200)
+        _ = try await provider.fetchUsage()
+
+        clock.advance(by: 300)
+        MockURLProtocol.stubResponse(data: Self.rateLimitedBody, statusCode: 429, headers: ["retry-after": "0"])
+        let stale = try await provider.fetchUsage()
+        XCTAssertEqual(stale.extraUsage.first?.label, "Fable")
+        XCTAssertEqual(stale.extraUsage.first?.metric.used, 40)
+
+        // A response that briefly drops the entry keeps the cached row until its reset.
+        clock.advance(by: 3600)
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(fable: nil), statusCode: 200)
+        let missing = try await provider.fetchUsage()
+        XCTAssertEqual(missing.extraUsage.first?.metric.used, 40)
+    }
+
+    func testStatusLinePathRefreshesScopedLimitFromAPIAtMostEveryInterval() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Self.statusLineNow)
+        let box = SnapshotBox(Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 33, sevenDay: 12))
+        let provider = makeStatusLineProvider(
+            defaults: defaults, clock: clock, snapshot: box, scopedRefreshInterval: 300
+        )
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(fiveHour: 90, sevenDay: 90, fable: 17), statusCode: 200)
+
+        let first = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 1)
+        XCTAssertEqual(first.fiveHourUsage.used, 33, "5h/7d stay on the statusline values")
+        XCTAssertEqual(first.weeklyUsage?.used, 12)
+        XCTAssertEqual(first.extraUsage.first?.label, "Fable")
+        XCTAssertEqual(first.extraUsage.first?.metric.used, 17)
+
+        clock.advance(by: 60)
+        box.value = Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 34, sevenDay: 13)
+        let cached = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 1, "no scoped refresh inside the interval")
+        XCTAssertEqual(cached.extraUsage.first?.metric.used, 17)
+
+        clock.advance(by: 300)
+        box.value = Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 35, sevenDay: 14)
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(fable: 20), statusCode: 200)
+        let refreshed = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 2)
+        XCTAssertEqual(refreshed.fiveHourUsage.used, 35)
+        XCTAssertEqual(refreshed.extraUsage.first?.metric.used, 20)
+    }
+
+    func testStatusLineScopedRefreshFailureKeepsStatusLineDataWithoutNotice() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Self.statusLineNow)
+        let box = SnapshotBox(Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 33, sevenDay: 12))
+        let provider = makeStatusLineProvider(
+            defaults: defaults, clock: clock, snapshot: box, scopedRefreshInterval: 300
+        )
+        MockURLProtocol.stubResponse(data: Self.rateLimitedBody, statusCode: 429, headers: ["retry-after": "0"])
+
+        let usage = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 1)
+        XCTAssertEqual(usage.fiveHourUsage.used, 33)
+        XCTAssertNil(usage.statusMessage)
+        XCTAssertTrue(usage.extraUsage.isEmpty)
+    }
+
     // MARK: - Statusline snapshots
 
     private static let statusLineNow = Date(timeIntervalSince1970: 2_000_000_000)
@@ -849,7 +979,8 @@ final class ClaudeUsageProviderTests: XCTestCase {
         clock: TestClock,
         snapshot: SnapshotBox,
         account: ClaudeAccount = .defaultLogin,
-        accountOrg: String? = "org-A"
+        accountOrg: String? = "org-A",
+        scopedRefreshInterval: TimeInterval? = nil
     ) -> ClaudeUsageProvider {
         ClaudeUsageProvider(
             session: MockURLProtocol.session(),
@@ -858,7 +989,8 @@ final class ClaudeUsageProviderTests: XCTestCase {
             account: account,
             now: { clock.now() },
             statusLineSnapshot: { _ in snapshot.value },
-            accountOrganization: { _ in accountOrg }
+            accountOrganization: { _ in accountOrg },
+            scopedRefreshInterval: scopedRefreshInterval
         )
     }
 
@@ -1084,7 +1216,8 @@ final class ClaudeUsageProviderTests: XCTestCase {
                 account: account,
                 now: { clock.now() },
                 statusLineSnapshot: { snapshots[$0.id] },
-                accountOrganization: { orgs[$0.id] }
+                accountOrganization: { orgs[$0.id] },
+                scopedRefreshInterval: nil
             )
         }
 

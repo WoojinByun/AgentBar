@@ -2,6 +2,17 @@
 
 > 개발 기록 1–69는 [DEVLOG-archive.md](DEVLOG-archive.md)에 보관되어 있습니다.
 
+## 개발 기록 107: Claude Fable 주간 한도 행 복원과 메뉴 막대 재클릭 시 팝업이 다시 열리는 문제 수정
+
+- **Fable 행이 사라진 원인**: 저장소 이력 어디에도 Fable 코드가 없고, UserDefaults에만 예전 로컬 빌드가 남긴 `claudeUsageCache.fable`(9/11 초기화, 2%)이 있습니다. 커밋되지 않은 빌드였던 것으로 보입니다. 지금 사용량 API(`GET /api/oauth/usage`, 2026-12-09 두 계정에서 직접 확인)는 Fable 한도를 최상위 `seven_day_*` 키에 넣지 않습니다(`seven_day_opus`·`seven_day_omelette` 등은 모두 `null`). 대신 `limits` 배열에 `{"kind":"weekly_scoped","percent":17,"resets_at":"…","scope":{"model":{"id":null,"display_name":"Fable"}}}`로 보냅니다. 기존 디코더는 창 객체가 아닌 값을 버렸으므로 이 항목을 읽지 못했습니다. statusline `rate_limits`에도 `five_hour`·`seven_day`만 있습니다.
+- **모델별 주간 한도 행**: `ClaudeUsageLimit`·`ClaudeScopedLimit`로 `limits`의 `weekly_scoped` 중 `scope.model.display_name`이 있는 항목을 읽습니다. 잘못된 항목 하나는 건너뜁니다(`LossyLimit`). `UsageData.extraUsage: [NamedUsageMetric]`에 담아 7d 아래에 같은 형식(백분율, 정확한 초기화 시각, 남은 시간)으로 표시합니다. 행 이름은 API의 표시 이름("Fable")이며 `MetricRow` 이름 칸은 최소 30pt에서 내용만큼 넓어집니다. 전체 7d는 정확한 `seven_day` 키를 그대로 써서 모델별 한도가 섞이지 않습니다.
+- **캐시와 statusline 경로**: 각 한도는 5h/7d와 같은 규칙(`resolveMetric`, 연속 0 처리, 초기화 시각 만료)으로 `claudeUsageCache[.<계정>].<이름>`에 저장하고, 이름 목록은 `scopedLabels`에 둡니다. 응답에서 잠시 빠지거나 429·오류일 때도 유효한 캐시로 행을 유지합니다. statusline 스냅숏으로 5h/7d를 쓰는 동안에는 API를 부르지 않아 Fable이 갱신되지 않으므로, 마지막 API 시도(`scopedFetchedAt`) 후 5분(`scopedLimitsRefreshInterval`)이 지났고 백오프 중이 아닐 때만 API를 한 번 불러 모델별 한도만 갱신합니다. 이 호출이 실패해도 statusline 값은 경고 없이 그대로 표시합니다. 요청 처리는 `requestUsage(token:)`로 묶었습니다.
+- **팝업 재클릭 문제 원인**: 실행 중인 앱의 로그로 확인한 결과, 이 macOS에서는 상태 항목 버튼 창이 앱 밖에 있습니다. 팝업이 열린 상태에서 아이콘을 누르면 mouse-down 때 AgentBar가 비활성화되고(`didResignActive`) 전역 마우스 모니터도 이벤트를 받아 팝업이 닫힙니다. 이어 mouse-up 때 버튼 동작이 실행되면 닫힌 상태로 보고 다시 열었습니다(커밋 103d238 이후). 그래서 닫혔다가 다시 열리는 애니메이션이 나왔습니다.
+- **수정**: 바깥 클릭·포커스 상실·transient 닫힘은 `autoDismiss()`로 닫으면서 시각을 기록합니다. 그 뒤 0.75초(`reopenSuppressionWindow`) 안에 들어온 `toggle`은 같은 클릭으로 보고 다시 열지 않습니다. 기록은 한 번 쓰면 지워서 다음 클릭은 정상적으로 엽니다. 상태 항목이 앱 안에 있는 환경에서는 버튼 위 mouse-down으로 transient가 닫히지 않도록 `popoverShouldClose`에서 막고, 버튼 동작이 토글로 닫게 했습니다.
+- 추가한 테스트: `testParsesModelScopedWeeklyLimitAsExtraRow`, `testResponseWithoutLimitsHasNoExtraRows`, `testScopedLimitSurvivesRateLimitAndMissingEntry`, `testStatusLinePathRefreshesScopedLimitFromAPIAtMostEveryInterval`, `testStatusLineScopedRefreshFailureKeepsStatusLineDataWithoutNotice`, `testMouseDownOnAnchorButtonDoesNotCloseTransientPopover`, `testStatusItemClickThatAutoDismissedDoesNotReopen`
+- 화면 확인: 작업 중 사용자가 컴퓨터를 쓰고 있어 앱 재실행과 팝업 화면 확인은 하지 않았습니다. Fable 행 표시와 재클릭 시 닫힘은 사용자가 직접 확인해야 합니다. `AgentBarFull` 테스트 플랜은 스킴에 연결되어 있지 않아 기본 플랜으로 실행했습니다.
+- 기본 플랜 테스트 363개 중 362개 통과, 1개 건너뜀(`-testPlan AgentBar`)
+
 ## 개발 기록 106: statusline 설치가 settings.json의 statusLine 값만 고치도록 변경
 
 - **문제**: 설치·제거가 `settings.json` 전체를 정렬된 키와 들여쓰기로 다시 써서 키 순서와 서식이 바뀌었습니다.

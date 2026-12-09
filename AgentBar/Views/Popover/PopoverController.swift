@@ -9,10 +9,28 @@ final class PopoverController {
     private var isShown = false
     private var outsideClickMonitor: Any?
     private var resignActiveObserver: NSObjectProtocol?
+    /// Status item button the popover is anchored to.
+    private weak var anchorButton: NSButton?
+    /// Set while `hide()` closes the popover so the close is never vetoed.
+    private var isClosingProgrammatically = false
+    /// Uptime of the last close by an outside click, focus loss or transient close.
+    private var lastAutoDismissUptime: TimeInterval?
+    /// A toggle this soon after an automatic close belongs to the same click.
+    static let reopenSuppressionWindow: TimeInterval = 0.75
+    /// Injectable for tests.
+    var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     private init() {}
 
     func toggle(relativeTo button: NSButton, viewModel: UsageViewModel) {
+        // On current macOS the status item lives outside the app: its mouse-down makes
+        // AgentBar resign active and reaches the global monitor, which close the popover
+        // before the button action runs on mouse-up. Without this the action reopened it.
+        if !isShown, let dismissedAt = lastAutoDismissUptime {
+            lastAutoDismissUptime = nil
+            if uptime() - dismissedAt < Self.reopenSuppressionWindow { return }
+        }
+        lastAutoDismissUptime = nil
         if isShown {
             hide()
         } else {
@@ -37,6 +55,7 @@ final class PopoverController {
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         self.popover = popover
+        anchorButton = button
         isShown = true
         installDismissMonitors()
 
@@ -48,15 +67,46 @@ final class PopoverController {
 
     func hide() {
         removeDismissMonitors()
+        isClosingProgrammatically = true
         popover?.performClose(nil)
+        isClosingProgrammatically = false
         popover = nil
+        anchorButton = nil
         isShown = false
+    }
+
+    /// Closes without a user toggle and remembers when, so the click that caused it
+    /// does not reopen the popover through the status item action.
+    func autoDismiss() {
+        guard isShown else { return }
+        lastAutoDismissUptime = uptime()
+        hide()
+    }
+
+    /// Asked by the popover before a `.transient` close. A mouse-down on the status item
+    /// button must not close it there: the button's action follows on mouse-up, would see
+    /// the popover closed and open it again (close + reopen animation). Vetoing lets the
+    /// action toggle it closed instead.
+    func shouldClosePopover(for event: NSEvent?) -> Bool {
+        if isClosingProgrammatically { return true }
+        guard let event, let anchorButton else { return true }
+        return !Self.isMouseDown(event, inside: anchorButton)
+    }
+
+    static func isMouseDown(_ event: NSEvent, inside button: NSButton) -> Bool {
+        guard [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
+              let window = button.window,
+              event.windowNumber == window.windowNumber else {
+            return false
+        }
+        let point = button.convert(event.locationInWindow, from: nil)
+        return button.bounds.contains(point)
     }
 
     /// Ignores close notifications from a popover that was already replaced.
     fileprivate func popoverDidClose(_ closedID: ObjectIdentifier?) {
         guard let popover, closedID == nil || closedID == ObjectIdentifier(popover) else { return }
-        hide()
+        autoDismiss()
     }
 
     /// Closes the popover on clicks in other apps or when AgentBar loses focus.
@@ -66,7 +116,7 @@ final class PopoverController {
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { _ in
             Task { @MainActor in
-                PopoverController.shared.hide()
+                PopoverController.shared.autoDismiss()
             }
         }
         resignActiveObserver = NotificationCenter.default.addObserver(
@@ -75,7 +125,7 @@ final class PopoverController {
             queue: .main
         ) { _ in
             Task { @MainActor in
-                PopoverController.shared.hide()
+                PopoverController.shared.autoDismiss()
             }
         }
     }
@@ -96,6 +146,12 @@ final class PopoverController {
 @MainActor
 private final class PopoverDelegateHandler: NSObject, NSPopoverDelegate {
     static let shared = PopoverDelegateHandler()
+
+    nonisolated func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        MainActor.assumeIsolated {
+            PopoverController.shared.shouldClosePopover(for: NSApp.currentEvent)
+        }
+    }
 
     nonisolated func popoverDidClose(_ notification: Notification) {
         let closedID = (notification.object as AnyObject?).map(ObjectIdentifier.init)

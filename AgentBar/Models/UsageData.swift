@@ -17,6 +17,8 @@ struct UsageData: Identifiable, Sendable {
     let accountLabel: String?
     /// Position among the service's accounts; nil when the service has one account.
     let accountIndex: Int?
+    /// Extra limit rows shown under the 5h/7d rows, e.g. Claude's per-model weekly limit ("Fable").
+    let extraUsage: [NamedUsageMetric]
 
     init(
         service: ServiceType,
@@ -31,7 +33,8 @@ struct UsageData: Identifiable, Sendable {
         resetCredits: UsageResetCredits? = nil,
         statusMessage: String? = nil,
         accountLabel: String? = nil,
-        accountIndex: Int? = nil
+        accountIndex: Int? = nil,
+        extraUsage: [NamedUsageMetric] = []
     ) {
         self.service = service
         self.fiveHourUsage = fiveHourUsage
@@ -46,6 +49,27 @@ struct UsageData: Identifiable, Sendable {
         self.statusMessage = statusMessage
         self.accountLabel = accountLabel
         self.accountIndex = accountIndex
+        self.extraUsage = extraUsage
+    }
+
+    /// Copy with `extraUsage` replaced.
+    func withExtraUsage(_ extraUsage: [NamedUsageMetric]) -> UsageData {
+        UsageData(
+            service: service,
+            fiveHourUsage: fiveHourUsage,
+            weeklyUsage: weeklyUsage,
+            lastUpdated: lastUpdated,
+            isAvailable: isAvailable,
+            planName: planName,
+            showsFiveHourUsage: showsFiveHourUsage,
+            primaryLabel: primaryLabel,
+            secondaryLabel: secondaryLabel,
+            resetCredits: resetCredits,
+            statusMessage: statusMessage,
+            accountLabel: accountLabel,
+            accountIndex: accountIndex,
+            extraUsage: extraUsage
+        )
     }
 
     /// Menu bar tag, numbered from the second account on (CC, CC2, ...).
@@ -56,6 +80,14 @@ struct UsageData: Identifiable, Sendable {
 
     /// Orders rows of the same service by account position.
     var accountSortIndex: Int { accountIndex ?? 0 }
+}
+
+/// A usage metric with its own row label.
+struct NamedUsageMetric: Identifiable, Sendable {
+    let label: String
+    let metric: UsageMetric
+
+    var id: String { label }
 }
 
 struct UsageResetCredits: Decodable, Sendable {

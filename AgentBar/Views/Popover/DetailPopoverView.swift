@@ -197,6 +197,10 @@ struct ServiceDetailRow: View {
                     showsExactResetTime: MetricRow.showsExactResetTime(for: label)
                 )
             }
+            // Model-scoped weekly limits (e.g. Claude "Fable") share the 7d row layout.
+            ForEach(data.extraUsage) { extra in
+                MetricRow(label: extra.label, metric: extra.metric, showsExactResetTime: true)
+            }
             if let credits = data.resetCredits {
                 Text("Resets available: \(credits.availableCount)")
                     .font(.caption)
@@ -243,10 +247,13 @@ struct MetricRow: View {
 
     var body: some View {
         HStack {
+            // Short labels (5h, 7d) keep a fixed column; longer ones like "Fable" widen it.
             Text(label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(width: 30, alignment: .leading)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(minWidth: 30, alignment: .leading)
             if metric.unit == .percent {
                 Text(formatValue(metric.used, unit: metric.unit))
                     .font(.caption.monospacedDigit())
