@@ -160,37 +160,36 @@ final class DetailPopoverViewTests: XCTestCase {
         XCTAssertTrue(sorted.contains { $0.service == .claude && !$0.isAvailable })
     }
 
-    func testResolvedVersionStringPrefersTagOverCommitHash() {
+    func testResolvedVersionStringShowsBundleVersionNotCommitHash() {
         let version = DetailPopoverView.resolvedVersionString(from: [
-            "GitVersionTag": "v1.2.3",
+            "GitVersionTag": "v9.9.9",
             "GitCommitHash": "abc1234",
-            "CFBundleShortVersionString": "1.0"
+            "CFBundleShortVersionString": "0.5",
+            "CFBundleVersion": "1"
         ])
 
-        XCTAssertEqual(version, "v1.2.3")
+        XCTAssertEqual(version, "v0.5")
     }
 
-    func testResolvedVersionStringUsesCommitHashWithoutTag() {
-        let version = DetailPopoverView.resolvedVersionString(from: [
-            "GitVersionTag": "   ",
-            "GitCommitHash": "abc1234",
-            "CFBundleShortVersionString": "1.0"
-        ])
-
-        XCTAssertEqual(version, "abc1234")
+    func testResolvedVersionStringAppendsMeaningfulBuildNumber() {
+        XCTAssertEqual(
+            DetailPopoverView.resolvedVersionString(from: ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "42"]),
+            "v1.2.3 (42)"
+        )
+        XCTAssertEqual(
+            DetailPopoverView.resolvedVersionString(from: ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "1.2.3"]),
+            "v1.2.3"
+        )
+        XCTAssertEqual(
+            DetailPopoverView.resolvedVersionString(from: ["CFBundleShortVersionString": "v2.0"]),
+            "v2.0"
+        )
     }
 
-    func testResolvedVersionStringFallsBackToBundleVersionWhenTagAndHashMissing() {
-        let version = DetailPopoverView.resolvedVersionString(from: [
-            "CFBundleShortVersionString": "1.0"
-        ])
-
-        XCTAssertEqual(version, "1.0")
-    }
-
-    func testResolvedVersionStringReturnsUnknownWhenAllValuesMissing() {
+    func testResolvedVersionStringReturnsUnknownWhenVersionMissing() {
         XCTAssertEqual(DetailPopoverView.resolvedVersionString(from: nil), "unknown")
         XCTAssertEqual(DetailPopoverView.resolvedVersionString(from: [:]), "unknown")
+        XCTAssertEqual(DetailPopoverView.resolvedVersionString(from: ["GitCommitHash": "abc1234"]), "unknown")
     }
 
     func testResetTimestampTextShowsLocalDateTimeAndKoreanWeekday() {

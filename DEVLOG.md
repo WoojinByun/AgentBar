@@ -2,6 +2,15 @@
 
 > 개발 기록 1–69는 [DEVLOG-archive.md](DEVLOG-archive.md)에 보관되어 있습니다.
 
+## 개발 기록 108: 두 번째 Claude 계정의 Fable 행 지연 표시 수정과 하단 버전 표시를 앱 버전으로 변경
+
+- **C2에 Fable이 안 보인 원인**: 실제 UserDefaults를 보면 C2(`~/.claude-2`)는 statusline 경로로 5h/7d를 받는 중이었습니다. 앱 시작 직후 모델별 한도의 첫 API 호출이 429를 받았고(`rateLimitStreak`=1), 캐시된 Fable 값이 없었습니다. 실패해도 `scopedFetchedAt`이 기록되어 다음 시도까지 5분 전체를 기다렸습니다. 약 5분 뒤 재시도가 성공해 C2의 Fable(54%, 12/11 12:59 초기화)이 캐시되었고, 이는 앞서 직접 호출한 API 응답과 같습니다. 즉 C2에도 Fable 한도는 있고, 캐시 키(`claudeUsageCache.<계정 ID>.fable`)도 계정별로 올바릅니다.
+- **수정**: statusline 경로의 모델별 한도 호출이 실패하면 5분 대신 `scopedRetryDelay`(60초) 뒤에 다시 시도합니다. 429면 기존 백오프(`rateLimitedUntil`)가 먼저 적용됩니다.
+- **하단 버전 표시**: "Last updated" 아래에 git 태그나 커밋 해시(`0bedbfa`) 대신 앱 버전을 `v<CFBundleShortVersionString>`로 표시합니다. 빌드 번호(`CFBundleVersion`)는 버전과 다르고 기본값 "1"이 아닐 때만 `v1.2.3 (42)`처럼 덧붙입니다. Info.plist의 버전이 의미 없는 기본값 1.0이었으므로 마지막 릴리스 태그 `v0.5`에 맞춰 0.5로 바꿨습니다. `GitCommitHash`를 넣는 빌드 단계는 남아 있지만 화면에서는 더 이상 쓰지 않습니다.
+- 수정·추가한 테스트: `testStatusLineScopedRefreshFailureKeepsStatusLineDataWithoutNotice`(60초 재시도 확인 추가), `testResolvedVersionStringShowsBundleVersionNotCommitHash`, `testResolvedVersionStringAppendsMeaningfulBuildNumber`, `testResolvedVersionStringReturnsUnknownWhenVersionMissing`. 태그·해시를 우선하던 이전 테스트 4개는 대체했습니다.
+- 화면 확인은 사용자가 직접 해야 합니다(작업 중 앱 재실행 금지).
+- 기본 플랜 테스트 362개 중 361개 통과, 1개 건너뜀(`-testPlan AgentBar`)
+
 ## 개발 기록 107: Claude Fable 주간 한도 행 복원과 메뉴 막대 재클릭 시 팝업이 다시 열리는 문제 수정
 
 - **Fable 행이 사라진 원인**: 저장소 이력 어디에도 Fable 코드가 없고, UserDefaults에만 예전 로컬 빌드가 남긴 `claudeUsageCache.fable`(9/11 초기화, 2%)이 있습니다. 커밋되지 않은 빌드였던 것으로 보입니다. 지금 사용량 API(`GET /api/oauth/usage`, 2026-12-09 두 계정에서 직접 확인)는 Fable 한도를 최상위 `seven_day_*` 키에 넣지 않습니다(`seven_day_opus`·`seven_day_omelette` 등은 모두 `null`). 대신 `limits` 배열에 `{"kind":"weekly_scoped","percent":17,"resets_at":"…","scope":{"model":{"id":null,"display_name":"Fable"}}}`로 보냅니다. 기존 디코더는 창 객체가 아닌 값을 버렸으므로 이 항목을 읽지 못했습니다. statusline `rate_limits`에도 `five_hour`·`seven_day`만 있습니다.

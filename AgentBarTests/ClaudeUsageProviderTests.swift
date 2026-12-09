@@ -946,6 +946,19 @@ final class ClaudeUsageProviderTests: XCTestCase {
         XCTAssertEqual(usage.fiveHourUsage.used, 33)
         XCTAssertNil(usage.statusMessage)
         XCTAssertTrue(usage.extraUsage.isEmpty)
+
+        // The failed fetch is retried after the 429 backoff (60s), not the full 5 minutes.
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(fable: 54), statusCode: 200)
+        clock.advance(by: 30)
+        box.value = Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 33, sevenDay: 12)
+        _ = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 1, "still inside the retry delay")
+
+        clock.advance(by: 31)
+        box.value = Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 33, sevenDay: 12)
+        let retried = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 2)
+        XCTAssertEqual(retried.extraUsage.first?.metric.used, 54)
     }
 
     // MARK: - Statusline snapshots

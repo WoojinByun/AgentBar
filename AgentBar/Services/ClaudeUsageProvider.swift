@@ -389,6 +389,8 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
     /// While the statusline supplies 5h/7d, the usage API is asked at most this often
     /// for the model-scoped weekly limits the statusline does not carry.
     static let scopedLimitsRefreshInterval: TimeInterval = 5 * 60
+    /// Retry delay after a failed scoped-limit fetch.
+    static let scopedRetryDelay: TimeInterval = 60
 
     /// Fetches scoped limits when the last API attempt is older than the refresh interval.
     /// Returns nil when no fetch was due or it failed; callers then use the cache.
@@ -400,7 +402,13 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
             if elapsed >= 0, elapsed < interval { return nil }
         }
         guard !isRateLimited(), let token = credentialProvider() else { return nil }
-        guard let response = try? await requestUsage(token: token) else { return nil }
+        guard let response = try? await requestUsage(token: token) else {
+            // A failed attempt (often a 429 right after launch) retries after
+            // `scopedRetryDelay` instead of the full interval; 429 backoff still applies.
+            let retryAt = now.timeIntervalSince1970 - interval + min(Self.scopedRetryDelay, interval)
+            defaults.set(retryAt, forKey: cacheKey("scopedFetchedAt"))
+            return nil
+        }
         return resolveScopedMetrics(response.scopedWeeklyLimits)
     }
 

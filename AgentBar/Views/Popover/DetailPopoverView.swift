@@ -111,17 +111,18 @@ struct DetailPopoverView: View {
     }
     #endif
 
+    /// App version for the footer: `v<CFBundleShortVersionString>`, with the build number
+    /// in parentheses when it adds information (differs from the version and is not the default "1").
     static func resolvedVersionString(from info: [String: Any]?) -> String {
-        if let tag = normalizedString(info?["GitVersionTag"] as? String) {
-            return tag
+        guard let shortVersion = normalizedString(info?["CFBundleShortVersionString"] as? String) else {
+            return "unknown"
         }
-        if let hash = normalizedString(info?["GitCommitHash"] as? String) {
-            return hash
+        let version = shortVersion.hasPrefix("v") ? shortVersion : "v\(shortVersion)"
+        if let build = normalizedString(info?["CFBundleVersion"] as? String),
+           build != shortVersion, build != "1" {
+            return "\(version) (\(build))"
         }
-        if let shortVersion = normalizedString(info?["CFBundleShortVersionString"] as? String) {
-            return shortVersion
-        }
-        return "unknown"
+        return version
     }
 
     private static func normalizedString(_ rawValue: String?) -> String? {
