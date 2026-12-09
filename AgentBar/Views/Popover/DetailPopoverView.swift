@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DetailPopoverView: View {
     @ObservedObject var viewModel: UsageViewModel
+    @ObservedObject var updater: UpdaterService = .shared
     static let popoverWidth: CGFloat = 350
     /// Caps the service list so many accounts scroll instead of growing the popover off screen.
     static let maxServiceListHeight: CGFloat = 350
@@ -17,6 +18,15 @@ struct DetailPopoverView: View {
                 Text("AgentBar")
                     .font(.headline)
                 Spacer()
+                if updater.isUpdatePending {
+                    Button(action: installUpdate) {
+                        Label("Update Available", systemImage: "arrow.down.circle.fill")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .help("A new version of AgentBar is available")
+                }
                 Button(action: openSettings) {
                     Image(systemName: "gearshape")
                 }
@@ -80,6 +90,11 @@ struct DetailPopoverView: View {
         .padding()
         .frame(width: Self.popoverWidth)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func installUpdate() {
+        PopoverController.shared.hide()
+        updater.checkForUpdates()
     }
 
     private func openSettings() {

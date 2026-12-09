@@ -54,6 +54,7 @@ struct SettingsView: View {
     @State private var hookConfigurationStatus: AgentHookConfigurationStatus = .unknown
     @State private var statusLineFeedError: String?
     @State private var activeTokenSaveAlert: TokenSaveAlert?
+    @ObservedObject private var updater = UpdaterService.shared
     private let keychainSaveAction: @Sendable (String, String) throws -> Void
 
     init(
@@ -86,6 +87,7 @@ struct SettingsView: View {
             migrateLegacyCopilotManualPATIfNeeded()
             loadAPIKeys()
             refreshHookConfigurationStatus()
+            updater.refresh()
         }
         .alert(item: $activeTokenSaveAlert) { alert in
             switch alert {
@@ -112,6 +114,39 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Updates
+
+    private var updatesSection: some View {
+        Section("Updates") {
+            Toggle("Automatically check for updates", isOn: Binding(
+                get: { updater.automaticallyChecksForUpdates },
+                set: { updater.setAutomaticallyChecksForUpdates($0) }
+            ))
+            .disabled(!updater.hasFeed)
+
+            HStack {
+                Button(updater.isUpdatePending ? "Install Update…" : "Check for Updates…") {
+                    updater.checkForUpdates()
+                }
+                .disabled(!updater.canCheckForUpdates)
+                Spacer()
+                Text(DetailPopoverView.resolvedVersionString(from: Bundle.main.infoDictionary))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if updater.hasFeed {
+                Text("Skipped versions still show up when you check manually.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Development build: no update feed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     // MARK: - Usage Tab
 
     private var usageTab: some View {
@@ -129,6 +164,8 @@ struct SettingsView: View {
                     Text("300s").tag(300.0)
                 }
             }
+
+            updatesSection
 
             agentColorsSection
 

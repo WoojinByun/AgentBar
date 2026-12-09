@@ -72,7 +72,7 @@ AgentBar/
     Popover/       DetailPopoverView, ServiceDetailRow, MetricRow, MiniBarView
     Settings/      SettingsView, SettingsWindowController
   Networking/      APIClient, APIError
-  Infrastructure/  KeychainManager, LoginItemManager
+  Infrastructure/  KeychainManager, LoginItemManager, UpdaterService(Sparkle 자동 업데이트)
   Utilities/       DateUtils, JSONLParser
 AgentBarTests/   서비스별 제공자·뷰 모델·유틸리티 단위 테스트
 ```

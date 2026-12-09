@@ -29,7 +29,10 @@ final class StatusBarController {
         setupRetryCount = 0
         hostingView?.removeFromSuperview()
 
-        let barView = StackedBarView(services: viewModel.usageData)
+        let barView = StackedBarView(
+            services: viewModel.usageData,
+            updateAvailable: UpdaterService.shared.isUpdatePending
+        )
         let hosting = NSHostingView(rootView: barView)
         hosting.frame = button.bounds.insetBy(dx: 3, dy: 0)
         hosting.autoresizingMask = [.width, .height]
@@ -39,12 +42,13 @@ final class StatusBarController {
         if cancellables.isEmpty {
             // Observe ViewModel changes
             viewModel.$usageData
-                .combineLatest(viewModel.$lastError)
+                .combineLatest(viewModel.$lastError, UpdaterService.shared.$isUpdatePending)
                 .receive(on: RunLoop.main)
-                .sink { [weak self] data, error in
+                .sink { [weak self] data, error, updatePending in
                     self?.hostingView?.rootView = StackedBarView(
                         services: data,
-                        hasError: error != nil
+                        hasError: error != nil,
+                        updateAvailable: updatePending
                     )
                 }
                 .store(in: &cancellables)
@@ -55,7 +59,8 @@ final class StatusBarController {
                     guard let self else { return }
                     self.hostingView?.rootView = StackedBarView(
                         services: self.viewModel.usageData,
-                        hasError: self.viewModel.lastError != nil
+                        hasError: self.viewModel.lastError != nil,
+                        updateAvailable: UpdaterService.shared.isUpdatePending
                     )
                 }
                 .store(in: &cancellables)

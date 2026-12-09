@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AgentNotifySettingsMigrator.migrateIfNeeded()
         notifyMonitor.start()
         registerLoginItemIfNeeded()
+        // Starts Sparkle's scheduled update checks (no-op in builds without an update feed).
+        _ = UpdaterService.shared
     }
 
     /// Terminate this instance if another copy is already running.

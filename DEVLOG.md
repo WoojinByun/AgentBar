@@ -2,6 +2,18 @@
 
 > 개발 기록 1–69는 [DEVLOG-archive.md](DEVLOG-archive.md)에 보관되어 있습니다.
 
+## 개발 기록 109: Sparkle 자동 업데이트 추가 (Paster 방식)
+
+- **핵심 변경사항**: Paster와 같은 방식으로 Sparkle 2.10.0(정확한 버전 고정)을 Swift Package로 추가했습니다. 릴리스 빌드는 `https://github.com/WoojinByun/AgentBar/releases/latest/download/appcast.xml`을 기본 하루 한 번 확인하고, 새 버전이 있으면 Sparkle 표준 창(Install Update / Remind Me Later / Skip This Version)으로 사용자가 고르게 합니다. 처음 선택해야 할 때는 자동 확인을 켜 두어 Sparkle의 허락 요청 창을 생략합니다(Paster와 같음).
+- **나중에 업데이트**: 설정 → Usage 탭에 `Updates` 섹션을 추가했습니다(`Automatically check for updates` 토글, `Check for Updates…` 버튼, 현재 버전). 직접 확인은 건너뛴 버전도 다시 보여 줍니다. Sparkle 2.10.0 소스에서 확인했습니다: `SUAppcastDriver.m`은 `background`(예약 확인)일 때만 `SPUSkippedUpdate`를 적용하고, `SPUUserInitiatedUpdateDriver.m`은 `inBackground:NO`로 확인합니다.
+- **부드러운 알림(gentle reminders)**: 메뉴 막대 앱이라 앱이 막 실행돼 초점이 있을 때만 Sparkle이 창을 직접 띄웁니다. 그 밖에는 `isUpdatePending`을 켜서 메뉴 막대 막대 오른쪽 위에 점(`StackedBarView.updateAvailable`)을, 상세 팝업 헤더에 `Update Available` 버튼을 보여 주고, 설정 버튼은 `Install Update…`로 바뀝니다. 사용자가 업데이트를 보거나 세션이 끝나면 지웁니다. Paster의 `SPUStandardUserDriverDelegate` 구현을 그대로 옮겼습니다.
+- **구조**: `UpdaterService`(@MainActor, `ObservableObject`, `shared`)가 `UpdaterDriving` 프로토콜 뒤의 `SPUStandardUpdaterController`를 감쌉니다. `SUFeedURL`이 비었거나 https가 아니면(`hasFeed(in:)`) Sparkle을 시작하지 않아 Debug 빌드와 테스트 호스트는 업데이트를 확인하지 않습니다. 피드 주소는 빌드 설정 `AGENTBAR_UPDATE_FEED_URL`(Release만 값이 있음)로 Info.plist에 들어갑니다. 빌드 후 스크립트로 빈 키를 지우려 했지만 그 단계가 Info.plist 처리보다 먼저 실행되어 코드 판정으로 대신했습니다.
+- **버전·키**: Info.plist의 `CFBundleShortVersionString`/`CFBundleVersion`을 `$(MARKETING_VERSION)`(0.5)/`$(CURRENT_PROJECT_VERSION)`(1)으로 바꿨습니다. 릴리스 스크립트는 빌드 번호로 `git rev-list --count HEAD`를 넣어 Sparkle이 단조 증가하는 값으로 비교하게 합니다(Paster와 같음). EdDSA 키는 Paster와 분리해 로그인 키체인 계정 `AgentBar`로 만들고 공개 키만 `SUPublicEDKey`에 넣었습니다.
+- **릴리스 도구**: `scripts/release-sparkle.sh`(Release 빌드, 서명 확인, zip, 이전 appcast 이어 붙이기, `generate_appcast` 서명, `gh release create` 명령 출력만 하고 게시하지 않음), `scripts/sparkle-keys.sh`, `scripts/make-cert.sh`("AgentBar Local Signing" 자체 서명 인증서), `scripts/sparkle-tools.sh`를 추가했습니다. 자체 서명 인증서에서는 Hardened Runtime을 끄고 빌드합니다. 임시 테스트 키와 다른 인증서로 0.6 시험 실행해 zip·appcast·EdDSA 서명까지 통과하는 것을 확인했고 결과물은 지웠습니다. README에 사용자용 업데이트 안내와 메인테이너용 릴리스 절차를 적었습니다.
+- 추가한 테스트: `UpdaterServiceTests` 11개(피드 판정, Debug 빌드에서 시작 안 함, 공개 키 존재, 피드 없을 때 무시, 자동 확인 기본값·사용자 선택 유지·토글 반영·Sparkle 창에서 바뀐 값 반영, 직접 확인 전달, `canCheckForUpdates` 추적, 대기 표시 켜고 끄기)
+- 화면 확인: 사용자가 작업 중이라 앱 재실행은 하지 않았습니다. 빌드·테스트는 실행 중인 앱의 `build/`를 건드리지 않도록 별도 derived data에서 했습니다. 설정의 Updates 섹션과 팝업은 사용자가 직접 확인해야 합니다.
+- 기본 플랜 테스트 373개 중 372개 통과, 1개 건너뜀(`-testPlan AgentBar`)
+
 ## 개발 기록 108: 두 번째 Claude 계정의 Fable 행 지연 표시 수정과 하단 버전 표시를 앱 버전으로 변경
 
 - **C2에 Fable이 안 보인 원인**: 실제 UserDefaults를 보면 C2(`~/.claude-2`)는 statusline 경로로 5h/7d를 받는 중이었습니다. 앱 시작 직후 모델별 한도의 첫 API 호출이 429를 받았고(`rateLimitStreak`=1), 캐시된 Fable 값이 없었습니다. 실패해도 `scopedFetchedAt`이 기록되어 다음 시도까지 5분 전체를 기다렸습니다. 약 5분 뒤 재시도가 성공해 C2의 Fable(54%, 12/11 12:59 초기화)이 캐시되었고, 이는 앞서 직접 호출한 API 응답과 같습니다. 즉 C2에도 Fable 한도는 있고, 캐시 키(`claudeUsageCache.<계정 ID>.fable`)도 계정별로 올바릅니다.

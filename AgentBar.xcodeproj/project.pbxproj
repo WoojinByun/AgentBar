@@ -87,6 +87,9 @@
 		F170BA5EC5D011596BD52DCF /* DetailPopoverViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46C159E0C80DB514BBF986E6 /* DetailPopoverViewTests.swift */; };
 		F1AD3836030930D7C0009875 /* CodexUsageProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC18E21D095D18251F7E9DBB /* CodexUsageProviderTests.swift */; };
 		FCE5028EE8EE278731C8DA7E /* CodexNotifyEventDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20A6ABE351ED25CC0D1A595D /* CodexNotifyEventDetectorTests.swift */; };
+		5A1E0C0DE5A1E0C0DE000003 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 5A1E0C0DE5A1E0C0DE000002 /* Sparkle */; };
+		5A1E0C0DE5A1E0C0DE000005 /* UpdaterService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0C0DE5A1E0C0DE000004 /* UpdaterService.swift */; };
+		5A1E0C0DE5A1E0C0DE000007 /* UpdaterServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0C0DE5A1E0C0DE000006 /* UpdaterServiceTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -183,6 +186,8 @@
 		FC7AEC81578ED1FF03C231A5 /* CESPRegistryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CESPRegistryService.swift; sourceTree = "<group>"; };
 		FCCC943FDF80266E8F2A5F64 /* SettingsWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowController.swift; sourceTree = "<group>"; };
 		FDF378ACF185BFE62C0714CB /* AgentNotifyNotificationServiceBehaviorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNotifyNotificationServiceBehaviorTests.swift; sourceTree = "<group>"; };
+		5A1E0C0DE5A1E0C0DE000004 /* UpdaterService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdaterService.swift; sourceTree = "<group>"; };
+		5A1E0C0DE5A1E0C0DE000006 /* UpdaterServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdaterServiceTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -199,6 +204,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				880A05A4E11F32E7274856AF /* libsqlite3.tbd in Frameworks */,
+				5A1E0C0DE5A1E0C0DE000003 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -371,6 +377,7 @@
 				BE9AEDC7AABDFEDA82EEFAFE /* AgentNotifySettingsMigrator.swift */,
 				88CFC40962A3ABE5A9569B4E /* KeychainManager.swift */,
 				E582C14968381B7CE3436577 /* LoginItemManager.swift */,
+				5A1E0C0DE5A1E0C0DE000004 /* UpdaterService.swift */,
 				5D5E3DC0E6D1633377C0B57D /* NotifySocketListener.swift */,
 				3CACABC16CB1546B3A6BE16C /* NotifySoundManager.swift */,
 				E025A024FFD74FA72A657106 /* UsageHistoryStore.swift */,
@@ -402,6 +409,7 @@
 				A993FA9B6D634CC62C5AEEDA /* PopoverControllerTests.swift */,
 				7D821B3E5B0F34B5A9874195 /* SettingsViewBehaviorTests.swift */,
 				BF5E7A3893D0A53F681B0E85 /* SettingsWindowControllerTests.swift */,
+				5A1E0C0DE5A1E0C0DE000006 /* UpdaterServiceTests.swift */,
 				0353E2F277B46CF17AB89720 /* SoundPackViewModelTests.swift */,
 				C185C7038B525BD4E3A2B944 /* StatusBarDisplayPlannerTests.swift */,
 				E0AE660B08EDDB5909919383 /* UsageHistoryStoreTests.swift */,
@@ -451,6 +459,7 @@
 			);
 			name = AgentBar;
 			packageProductDependencies = (
+				5A1E0C0DE5A1E0C0DE000002 /* Sparkle */,
 			);
 			productName = AgentBar;
 			productReference = 8C697943A1B786CCC3DD560F /* AgentBar.app */;
@@ -480,6 +489,9 @@
 			);
 			mainGroup = AE6E523C41A821CAAE099A38;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5A1E0C0DE5A1E0C0DE000001 /* XCRemoteSwiftPackageReference "Sparkle" */,
+			);
 			preferredProjectObjectVersion = 77;
 			projectDirPath = "";
 			projectRoot = "";
@@ -550,6 +562,7 @@
 				2647898AD5D730912767B120 /* PopoverControllerTests.swift in Sources */,
 				59ED40FB3FD9167894298625 /* SettingsViewBehaviorTests.swift in Sources */,
 				D2E3334B45F6DBA47596A1E9 /* SettingsWindowControllerTests.swift in Sources */,
+				5A1E0C0DE5A1E0C0DE000007 /* UpdaterServiceTests.swift in Sources */,
 				55C805250B707EAC50F56AF1 /* SoundPackViewModelTests.swift in Sources */,
 				016F9E3545C87F275A6E5A76 /* StatusBarDisplayPlannerTests.swift in Sources */,
 				F03216160F8D9DA627EB1B44 /* UsageHistoryStoreTests.swift in Sources */,
@@ -592,6 +605,7 @@
 				8BE689C023415F0474D77FA1 /* JSONLParser.swift in Sources */,
 				769EE76128F2E6259C8C7991 /* KeychainManager.swift in Sources */,
 				EE9506818B37AE7612F105AC /* LoginItemManager.swift in Sources */,
+				5A1E0C0DE5A1E0C0DE000005 /* UpdaterService.swift in Sources */,
 				BDC8AD8D2434ED37CF98B8D4 /* NotifySocketListener.swift in Sources */,
 				3EB7983C4CE520C1C2470EC1 /* NotifySoundManager.swift in Sources */,
 				C47175517E15A6B53B952DB5 /* PopoverController.swift in Sources */,
@@ -703,12 +717,15 @@
 		2A1497FDF44086920993F488 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				AGENTBAR_UPDATE_FEED_URL = "";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = AgentBar/AgentBar.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
 				INFOPLIST_FILE = AgentBar/Info.plist;
+				MARKETING_VERSION = 0.5;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -742,13 +759,16 @@
 		76D5726975908D80B73656F8 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				AGENTBAR_UPDATE_FEED_URL = "https://github.com/WoojinByun/AgentBar/releases/latest/download/appcast.xml";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = AgentBar/AgentBar.entitlements;
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
 				INFOPLIST_FILE = AgentBar/Info.plist;
+				MARKETING_VERSION = 0.5;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -853,6 +873,25 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		5A1E0C0DE5A1E0C0DE000001 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle.git";
+			requirement = {
+				kind = exactVersion;
+				version = 2.10.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5A1E0C0DE5A1E0C0DE000002 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A1E0C0DE5A1E0C0DE000001 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 7DEF5EC07622C6C227596D89 /* Project object */;
 }

@@ -6,6 +6,11 @@ options:
   xcodeVersion: "26.2"
   minimumXcodeGenVersion: "2.38"
 
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle.git
+    exactVersion: 2.10.0
+
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -19,6 +24,7 @@ targets:
       - path: AgentBar
     dependencies:
       - sdk: libsqlite3.tbd
+      - package: Sparkle
     postBuildScripts:
       - name: Embed Git Version Info
         basedOnDependencyAnalysis: false
@@ -53,10 +59,14 @@ targets:
         COMBINE_HIDPI_IMAGES: YES
         SWIFT_STRICT_CONCURRENCY: complete
         CODE_SIGN_STYLE: Automatic
+        MARKETING_VERSION: "0.5"
+        CURRENT_PROJECT_VERSION: "1"
       configs:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG AGENTBAR_NOTIFICATION_SOUNDS"
+          AGENTBAR_UPDATE_FEED_URL: ""
         Release:
+          AGENTBAR_UPDATE_FEED_URL: https://github.com/WoojinByun/AgentBar/releases/latest/download/appcast.xml
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: "Developer ID Application"
 

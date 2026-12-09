@@ -3,6 +3,8 @@ import SwiftUI
 struct StackedBarView: View {
     let services: [UsageData]
     var hasError: Bool = false
+    /// Draws a small dot in the top-right corner when an update is waiting (gentle reminder).
+    var updateAvailable: Bool = false
 
     @State private var currentScrollIndex = 0
     @State private var isHovered = false
@@ -23,6 +25,19 @@ struct StackedBarView: View {
     }
 
     var body: some View {
+        content
+            .overlay(alignment: .topTrailing) {
+                if updateAvailable {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 5, height: 5)
+                        .accessibilityLabel("Update available")
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         if rankedServices.isEmpty {
             HStack(spacing: 2) {
                 if hasError {

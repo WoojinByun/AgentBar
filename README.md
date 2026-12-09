@@ -49,6 +49,17 @@
 - 요금제·한도 설정 및 API 키 관리
 - CESP 레지스트리를 통한 사운드 팩 지원
 - 알림 전달 후 사용자 지정 알림음 재생, 재생 실패 시 기본 알림음 사용
+- Sparkle 자동 업데이트(릴리스 빌드)
+
+### 업데이트
+
+GitHub Releases에서 받은 릴리스 빌드는 Sparkle이 주기적으로(기본 하루 한 번) 새 버전을 확인합니다. 새 버전이 있으면 Sparkle 창에서 `Install Update`(설치), `Remind Me Later`(나중에), `Skip This Version`(이 버전 건너뛰기) 중 하나를 고를 수 있습니다. 앱이 막 실행돼 초점이 있을 때가 아니면 창을 바로 띄우지 않고, 메뉴 막대 사용량 막대 오른쪽 위에 작은 점을 표시하고 상세 팝업 헤더에 `Update Available` 버튼을 보여 줍니다.
+
+- 나중에 업데이트하기: 설정 → Usage 탭 → `Updates`의 `Check for Updates…`(업데이트가 대기 중이면 `Install Update…`)를 누르면 언제든 다시 확인할 수 있습니다. 직접 확인할 때는 Sparkle이 `Skip This Version`으로 건너뛴 버전도 다시 보여 줍니다(건너뛰기는 자동 확인에만 적용).
+- `Automatically check for updates`로 자동 확인을 끄거나 켤 수 있습니다. 처음 실행할 때는 켜져 있습니다.
+- 소스에서 직접 빌드한 Debug 빌드에는 업데이트 피드가 없어 업데이트를 확인하지 않습니다. 설정의 업데이트 항목이 비활성화되고 "Development build: no update feed."가 표시되는 것이 정상입니다.
+
+자동 업데이트를 받으려면 [GitHub Releases 최신 버전](https://github.com/WoojinByun/AgentBar/releases/latest)의 `AgentBar-<버전>.zip`을 한 번 직접 설치해야 합니다. 아래 "설치"의 소스 빌드나 Sparkle이 들어가기 전 버전에서는 자동으로 넘어오지 않습니다. 압축을 풀어 `AgentBar.app`을 `~/Applications`(또는 `/Applications`)에 넣고, 기존 AgentBar를 종료한 뒤 실행하세요. 앱이 공증(notarize)되어 있지 않아 첫 실행이 차단되면 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기"를 누르거나 터미널에서 `xattr -dr com.apple.quarantine ~/Applications/AgentBar.app`을 실행하세요(한 번만 필요). 서명이 바뀌므로 Claude Code 키체인 항목 접근을 다시 물으면 `항상 허용`을 누르세요.
 
 <a id="claude-multi-account"></a>
 
@@ -217,6 +228,32 @@ AGENTBAR_RUN_SYSTEM_KEYCHAIN_TESTS=1 ./scripts/test.sh
 
 - `scripts/test.sh`는 macOS 보안 확인창이 반복해서 뜨는 것을 줄이기 위해 기본적으로 `-parallel-testing-enabled NO`와 작업자 수 `1`을 사용합니다.
 - 시스템 키체인 통합 테스트는 기본적으로 제외되며, `AGENTBAR_RUN_SYSTEM_KEYCHAIN_TESTS=1`로 명시적으로 켤 수 있습니다.
+
+## 릴리스 (메인테이너용)
+
+Sparkle 업데이트 릴리스는 Paster와 같은 방식입니다. 앱은 `https://github.com/WoojinByun/AgentBar/releases/latest/download/appcast.xml`을 확인하고, `appcast.xml`의 EdDSA 서명을 `AgentBar/Info.plist`의 `SUPublicEDKey`로 검증합니다. 피드 주소는 Release 구성의 빌드 설정 `AGENTBAR_UPDATE_FEED_URL`에만 있고 Debug 구성은 비어 있습니다.
+
+최초 1회 준비:
+
+```sh
+./scripts/make-cert.sh     # 자체 서명 코드서명 인증서 "AgentBar Local Signing" (로그인 암호 입력)
+./scripts/sparkle-keys.sh  # EdDSA 키(키체인 계정 "AgentBar") 확인, 공개 키를 Info.plist와 대조
+```
+
+릴리스 준비(main, 깨끗한 작업 트리, `HEAD == origin/main`일 때만 실행됨):
+
+```sh
+./scripts/release-sparkle.sh 0.6
+```
+
+스크립트는 Release 빌드(`MARKETING_VERSION`=지정 버전, `CURRENT_PROJECT_VERSION`=`git rev-list --count HEAD`), 서명 확인, `build/sparkle-release/AgentBar-<버전>.zip` 생성, 직전 릴리스의 `appcast.xml` 내려받기, `generate_appcast`로 새 항목 추가·서명까지 하고 **GitHub에는 아무것도 올리지 않습니다.** 마지막에 출력되는 `gh release create …` 명령을 확인한 뒤 직접 실행하세요. 릴리스 노트는 `docs/release-notes/v<버전>.md`가 있으면 그것을, 없으면 직전 태그 이후 커밋 제목을 씁니다.
+
+- Sparkle은 `CFBundleVersion`(빌드 번호)으로 새 버전인지 판단합니다. 빌드 번호가 main의 커밋 수이므로 **main에는 squash merge 하지 말고** fast-forward나 merge commit으로만 합치세요. 커밋 수가 줄면 이미 설치된 앱이 새 릴리스를 업데이트로 인식하지 못합니다.
+- 자체 서명 인증서로는 Hardened Runtime을 끄고 빌드합니다(Team ID가 없어 library validation이 Sparkle 로딩을 막을 수 있음). `SIGN_IDENTITY="Developer ID Application"`이면 켭니다. 공증 배포는 기존 `scripts/release.sh`를 참고하세요.
+- `generate_appcast`가 처음 키체인의 개인 키를 읽을 때 접근 허용 창이 뜰 수 있습니다. 로그인 암호를 입력하고 `항상 허용`을 누르세요.
+- 게시 후 2~3분 기다린 뒤 업데이트를 확인하세요. GitHub가 `releases/latest/download/appcast.xml` 리디렉션을 잠시 캐시합니다.
+
+> **반드시 백업하세요.** "AgentBar Local Signing" 인증서(키체인 접근에서 `.p12`로 내보내기)와 Sparkle EdDSA 개인 키(`build/release-dd/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account AgentBar -x <파일>`)는 저장소 밖(예: 비밀번호 관리자)에 보관하세요. 개인 키를 잃으면 기존 설치본에 업데이트를 배포할 수 없고, 인증서가 바뀌면 업데이트 후 키체인 접근 허용을 다시 묻습니다.
 
 ## 원본 프로젝트 후원
 
