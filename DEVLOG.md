@@ -2,6 +2,20 @@
 
 > 개발 기록 1–69는 [DEVLOG-archive.md](DEVLOG-archive.md)에 보관되어 있습니다.
 
+## 개발 기록 111: Fable 행이 초기화 후 사라지는 문제와 사용량 API 429 연속 발생 수정
+
+- **증상(12/14 11:11)**: C1에는 Fable 행이 없고 두 계정 모두 "Rate limited — showing last known usage"가 떴습니다. C1의 UserDefaults에는 `scopedLabels = (Fable)`만 있고 `claudeUsageCache.fable.*`가 없었으며, 두 계정 모두 `rateLimitStreak = 6`, `rateLimitedUntil` 11:34:59였습니다.
+- **원인 1, Fable 행 사라짐**: C1의 Fable 캐시는 초기화 시각이 지나 `validCachedMetric`이 지웠고, 캐시 기반 경로(`cachedScopedMetrics`)는 유효한 캐시가 있는 한도만 행으로 돌려줘 행 자체가 없어졌습니다. 같은 상황에서 5h/7d는 0%(초기화 시각 없음)로 남습니다.
+- **원인 2, API 실패가 이어짐(통합 로그)**: 최근 30시간 동안 AgentBar의 사용량 API 호출(타임아웃 10초 요청, 켜진 서비스는 Claude뿐)은 두 계정 모두 401 또는 429만 받았고 200은 한 번도 없었습니다. 12/14 10:30:08, 10:31:59, 10:32:59, 10:33:59에 두 계정이 동시에 401을 받았고, 10:34:59에 두 계정 모두 429(`Retry-After` 3600초 이상, `rateLimitedUntil` = 요청 + 3600초)를 받았습니다. 모델별 한도 갱신이 실패하면 원인과 관계없이 60초 뒤 다시 시도했기 때문에 401이 나는 동안 두 계정이 1분마다 함께 호출했고, 이어서 1시간짜리 429를 받았습니다. 그동안 5h/7d는 statusline으로 갱신되었지만, 스냅숏이 60초를 넘기면 API 경로로 넘어가 백오프 중이라는 이유로 배너가 떴습니다.
+- **401의 정체**: 키체인의 두 계정 토큰은 10:50~10:51에 갱신되었고(`mdat`, `expiresAt` 18:50) 백오프가 끝난 11:35:59에 앱이 새 토큰으로 보낸 두 요청은 모두 200이었습니다. C1의 Fable도 0%(12/19 00:00 초기화)로 다시 캐시되었습니다. 즉 401은 API 형식 문제가 아니라 Claude Code가 아직 갱신하지 않은 토큰을 서버가 거절한 것이고, 그 토큰을 1분마다 다시 보낸 것이 429로 이어졌습니다. Claude Code는 자기 요청이 401을 받으면 토큰을 갱신하므로 AgentBar는 같은 토큰을 반복해 보내지 않고 바뀐 토큰을 기다리면 됩니다. API는 직접 호출하지 않았습니다.
+- **Fable 행 유지**: 마지막 성공 응답이 알려 준 한도(`scopedLabels`)는 캐시 초기화 시각이 지나도 행을 유지하고, 5h/7d와 같이 0%·초기화 시각 없음으로 표시합니다. 새 기간이 시작되어 사용량은 다음 API 응답 전까지 알 수 없기 때문입니다. 행은 성공한 응답이 그 한도를 더 이상 보내지 않을 때만 사라집니다. `cachedOrThrow`가 예외 대신 캐시를 돌려줄지는 실제로 유효한 캐시가 있는지(`hasLiveScopedCache`)로 판단해, 0% 행만 있을 때 모든 값을 0으로 보여 주지 않게 했습니다.
+- **API 호출 줄이기**: 모델별 한도 갱신 간격을 5분에서 20분(`scopedLimitsRefreshInterval`)으로 늘렸습니다. 실패 후 재시도는 60초에서 시작해 실패할 때마다 두 배로 늘리고 갱신 간격에서 멈춥니다(`scopedFailureStreak`, 성공 시 초기화). 여러 계정의 모델별 한도 호출은 90초(`scopedAccountSpacing`) 이상 떨어뜨려 같은 폴링에서 함께 호출하지 않습니다(`claudeUsageShared.lastScopedRequest`). 401을 받은 토큰은 15분(`rejectedTokenRetryDelay`) 동안 다시 보내지 않고, 키체인 토큰 캐시를 비워 Claude Code가 토큰을 새로 받으면 바로 그 토큰으로 시도합니다. 토큰은 저장하지 않고 SHA-256 앞 8바이트만 저장합니다(`rejectedToken`). 429 백오프 중에는 지금처럼 모델별 한도도 호출하지 않습니다.
+- **배너 판단**: 마지막으로 저장한 5h/7d가 statusline 스냅숏에서 왔고 10분(`statusLineCacheGrace`) 이내면 API를 부르지 않고 그 값을 배너 없이 보여 줍니다(`recentStatusLineUsage`, `savedFromStatusLine`). 그 값은 Claude Code가 받은 최신 응답이라 실제로 오래된 데이터가 아니기 때문입니다. 10분이 지나 API가 필요한데 실패할 때만 "Rate limited/Update failed" 배너와 마지막 성공 시각을 보여 줍니다. API에서 받은 값은 지금처럼 매 폴링마다 갱신합니다.
+- 추가·수정한 테스트: `testExpiredScopedLimitKeepsZeroRowWhileAPIUnavailable`, `testExpiredScopedLimitOnStatusLinePathShowsZeroWhenRefreshFails`, `testRecentStatusLineCacheIsShownWithoutAPIOrNotice`, `testRecentAPIDataDoesNotSkipTheAPI`, `testScopedRefreshDefaultsToTwentyMinutesWithGrowingFailureRetry`, `testScopedRefreshesOfTwoAccountsAreSpacedApart`, `testUnauthorizedTokenIsNotResentUntilItChangesOrTheDelayPasses`. `testStatusLineRefreshesCacheForLaterAPIFallback`는 10분 유예를 넘긴 뒤 배너를 확인하도록 바꿨습니다.
+- **버전**: `MARKETING_VERSION`을 0.7로 올렸습니다. 설치된 0.6이 Sparkle로 받는지 확인합니다.
+- 화면 확인: 사용자가 작업 중이라 앱 재실행은 하지 않았습니다. 빌드·테스트는 별도 derived data에서 했습니다.
+- 기본 플랜 테스트 380개 중 379개 통과, 1개 건너뜀(`-testPlan AgentBar`)
+
 ## 개발 기록 110: GitHub Actions로 릴리스 빌드·서명·게시
 
 - **핵심 변경사항**: 로컬에서 만든 빌드가 아니라 실제 사용자처럼 GitHub Releases에서 받은 앱을 쓰도록, 태그 `v*`를 push하면 `.github/workflows/release.yml`이 macOS 러너에서 빌드·서명·appcast 생성·`gh release create --latest`까지 합니다(`contents: write`, `fetch-depth: 0`, `workflow_dispatch`의 `publish=false`는 게시 없는 시험 실행). 워크플로는 로직을 복제하지 않고 `scripts/release-sparkle.sh`를 `RELEASE_FROM_TAG=1 PUBLISH=1`로 실행합니다.

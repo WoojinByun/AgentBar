@@ -310,6 +310,13 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
             return usage.withExtraUsage(scoped)
         }
 
+        // Between turns the snapshot ages out within a minute; the values it left in the
+        // cache are still current, so polling the API for them would only add requests.
+        if let usage = recentStatusLineUsage() {
+            let scoped = await refreshScopedLimitsIfDue() ?? cachedScopedMetrics(now: now())
+            return usage.withExtraUsage(scoped)
+        }
+
         guard let token = credentialProvider() else {
             if let dir = account.resolvedConfigDir {
                 return (try? cachedOrThrow(APIError.unauthorized)) ?? notSignedInUsage(configDir: dir)
@@ -320,6 +327,9 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         if isRateLimited() {
             return try cachedOrThrow(APIError.rateLimited)
         }
+        if isRejectedToken(token) {
+            return try cachedOrThrow(APIError.unauthorized)
+        }
 
         let usageResponse: ClaudeUsageResponse
         do {
@@ -328,6 +338,7 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
             return try cachedOrThrow(error)
         }
         defaults.set(now().timeIntervalSince1970, forKey: cacheKey("savedAt"))
+        defaults.removeObject(forKey: cacheKey("savedFromStatusLine"))
 
         let fiveHour = resolveMetric(
             window: usageResponse.mergedWindow(for: "five_hour"),
@@ -361,6 +372,34 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         return now().timeIntervalSince1970 < until
     }
 
+    /// After a 401 the same token is not sent again for `rejectedTokenRetryDelay`;
+    /// a token Claude Code has since refreshed is tried right away.
+    static let rejectedTokenRetryDelay: TimeInterval = 15 * 60
+
+    private func isRejectedToken(_ token: String) -> Bool {
+        guard defaults.string(forKey: cacheKey("rejectedToken")) == Self.tokenFingerprint(token),
+              let at = defaults.object(forKey: cacheKey("rejectedTokenAt")) as? Double else { return false }
+        let elapsed = now().timeIntervalSince1970 - at
+        return elapsed >= 0 && elapsed < Self.rejectedTokenRetryDelay
+    }
+
+    private func recordRejectedToken(_ token: String) {
+        defaults.set(Self.tokenFingerprint(token), forKey: cacheKey("rejectedToken"))
+        defaults.set(now().timeIntervalSince1970, forKey: cacheKey("rejectedTokenAt"))
+        // Re-read the Keychain on the next poll instead of reusing the cached token.
+        Self.invalidateTokenCache(services: account.keychainServiceCandidates)
+    }
+
+    private func clearRejectedToken() {
+        defaults.removeObject(forKey: cacheKey("rejectedToken"))
+        defaults.removeObject(forKey: cacheKey("rejectedTokenAt"))
+    }
+
+    /// Short hash so the rejected token itself is never stored.
+    static func tokenFingerprint(_ token: String) -> String {
+        SHA256.hash(data: Data(token.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Calls the usage API once. Records 429 backoff and the scoped-limit fetch time;
     /// throws `APIError` for non-2xx answers. An undecodable 2xx body yields an empty response.
     private func requestUsage(token: String) async throws -> ClaudeUsageResponse {
@@ -377,39 +416,67 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
             recordRateLimit(retryAfter: httpResponse.value(forHTTPHeaderField: "Retry-After"))
             throw APIError.rateLimited
         }
+        if httpResponse.statusCode == 401 {
+            recordRejectedToken(token)
+            throw APIError.unauthorized
+        }
         guard (200...299).contains(httpResponse.statusCode) else {
-            throw httpResponse.statusCode == 401 ? APIError.unauthorized : APIError.httpError(httpResponse.statusCode)
+            throw APIError.httpError(httpResponse.statusCode)
         }
         clearRateLimit()
+        clearRejectedToken()
+        defaults.removeObject(forKey: cacheKey("scopedFailureStreak"))
         return (try? JSONDecoder().decode(ClaudeUsageResponse.self, from: data)) ?? ClaudeUsageResponse()
     }
 
     // MARK: - Model-scoped weekly limits
 
     /// While the statusline supplies 5h/7d, the usage API is asked at most this often
-    /// for the model-scoped weekly limits the statusline does not carry.
-    static let scopedLimitsRefreshInterval: TimeInterval = 5 * 60
-    /// Retry delay after a failed scoped-limit fetch.
+    /// for the model-scoped weekly limits the statusline does not carry. Weekly limits
+    /// move slowly, and the endpoint answers bursts with long 429s.
+    static let scopedLimitsRefreshInterval: TimeInterval = 20 * 60
+    /// First retry delay after a failed scoped-limit fetch; doubles per consecutive
+    /// failure up to the refresh interval.
     static let scopedRetryDelay: TimeInterval = 60
+    /// Scoped fetches of different accounts are kept at least this far apart so
+    /// several accounts never hit the endpoint in the same poll.
+    static let scopedAccountSpacing: TimeInterval = 90
+    private static let sharedScopedRequestKey = "claudeUsageShared.lastScopedRequest"
 
-    /// Fetches scoped limits when the last API attempt is older than the refresh interval.
-    /// Returns nil when no fetch was due or it failed; callers then use the cache.
+    /// Fetches scoped limits when the last API attempt is older than the refresh interval
+    /// (or the failure retry delay). Returns nil when no fetch was due or it failed;
+    /// callers then use the cache.
     private func refreshScopedLimitsIfDue() async -> [NamedUsageMetric]? {
         guard let interval = scopedRefreshInterval else { return nil }
         let now = self.now()
         if let last = defaults.object(forKey: cacheKey("scopedFetchedAt")) as? Double {
+            let streak = defaults.integer(forKey: cacheKey("scopedFailureStreak"))
+            let delay = streak > 0
+                ? min(Self.scopedRetryDelay * pow(2, Double(min(streak - 1, 10))), interval)
+                : interval
             let elapsed = now.timeIntervalSince1970 - last
-            if elapsed >= 0, elapsed < interval { return nil }
+            if elapsed >= 0, elapsed < delay { return nil }
         }
-        guard !isRateLimited(), let token = credentialProvider() else { return nil }
+        guard !isRateLimited(), !otherAccountFetchedScopedRecently(now: now),
+              let token = credentialProvider(), !isRejectedToken(token) else { return nil }
+        defaults.set(
+            ["account": account.id.uuidString, "at": now.timeIntervalSince1970] as [String: Any],
+            forKey: Self.sharedScopedRequestKey
+        )
         guard let response = try? await requestUsage(token: token) else {
-            // A failed attempt (often a 429 right after launch) retries after
-            // `scopedRetryDelay` instead of the full interval; 429 backoff still applies.
-            let retryAt = now.timeIntervalSince1970 - interval + min(Self.scopedRetryDelay, interval)
-            defaults.set(retryAt, forKey: cacheKey("scopedFetchedAt"))
+            let streakKey = cacheKey("scopedFailureStreak")
+            defaults.set(defaults.integer(forKey: streakKey) + 1, forKey: streakKey)
             return nil
         }
         return resolveScopedMetrics(response.scopedWeeklyLimits)
+    }
+
+    private func otherAccountFetchedScopedRecently(now: Date) -> Bool {
+        guard let last = defaults.dictionary(forKey: Self.sharedScopedRequestKey),
+              let other = last["account"] as? String, other != account.id.uuidString,
+              let at = last["at"] as? Double else { return false }
+        let elapsed = now.timeIntervalSince1970 - at
+        return elapsed >= 0 && elapsed < Self.scopedAccountSpacing
     }
 
     /// Resolves each reported scoped limit through the same cache rules as 5h/7d. A limit
@@ -432,11 +499,20 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         return result
     }
 
+    /// Every limit the last successful response reported keeps its row. One whose cached
+    /// reset has passed shows 0% without a reset time, as 5h/7d do in the same case:
+    /// a new window has started and its usage is unknown until the API answers again.
+    /// Only a successful response that no longer reports a limit removes its row.
     private func cachedScopedMetrics(now: Date) -> [NamedUsageMetric] {
-        storedScopedLabels().compactMap { label in
-            validCachedMetric(forKey: scopedCacheKey(label), now: now)
-                .map { NamedUsageMetric(label: label, metric: $0) }
+        storedScopedLabels().map { label in
+            let metric = validCachedMetric(forKey: scopedCacheKey(label), now: now)
+                ?? UsageMetric(used: 0, total: 100, unit: .percent, resetTime: nil)
+            return NamedUsageMetric(label: label, metric: metric)
         }
+    }
+
+    private func hasLiveScopedCache(now: Date) -> Bool {
+        storedScopedLabels().contains { validCachedMetric(forKey: scopedCacheKey($0), now: now) != nil }
     }
 
     private func storedScopedLabels() -> [String] {
@@ -484,6 +560,7 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         let fiveHour = applyStatusLineWindow(snapshot.fiveHour, cacheKey: fiveHourKey)
         let sevenDay = applyStatusLineWindow(snapshot.sevenDay, cacheKey: sevenDayKey)
         defaults.set(observedAt.timeIntervalSince1970, forKey: cacheKey("savedAt"))
+        defaults.set(true, forKey: cacheKey("savedFromStatusLine"))
 
         let planName = (defaults.string(forKey: "claudePlan")
             .flatMap { ClaudePlan(rawValue: $0) } ?? .pro).rawValue
@@ -493,6 +570,37 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
             fiveHourUsage: fiveHour,
             weeklyUsage: sevenDay,
             lastUpdated: observedAt,
+            isAvailable: true,
+            planName: planName,
+            accountLabel: accountLabel,
+            accountIndex: accountIndex
+        )
+    }
+
+    /// Cached values younger than this that came from an accepted statusline snapshot
+    /// are shown as current, without asking the usage API or showing a stale notice.
+    static let statusLineCacheGrace: TimeInterval = 10 * 60
+
+    /// The cache as left by a recent statusline snapshot, or nil when the last saved
+    /// values came from the API or are older than `statusLineCacheGrace`.
+    private func recentStatusLineUsage() -> UsageData? {
+        guard defaults.bool(forKey: cacheKey("savedFromStatusLine")),
+              let savedAt = defaults.object(forKey: cacheKey("savedAt")) as? Double else { return nil }
+        let now = self.now()
+        let age = now.timeIntervalSince1970 - savedAt
+        guard age >= 0, age <= Self.statusLineCacheGrace else { return nil }
+        let fiveHour = validCachedMetric(forKey: cacheKey("fiveHour"), now: now)
+        let sevenDay = validCachedMetric(forKey: cacheKey("sevenDay"), now: now)
+        // With neither window live there is nothing current to show; ask the API.
+        guard fiveHour != nil || sevenDay != nil else { return nil }
+        let zeroPercent = UsageMetric(used: 0, total: 100, unit: .percent, resetTime: nil)
+        let planName = (defaults.string(forKey: "claudePlan")
+            .flatMap { ClaudePlan(rawValue: $0) } ?? .pro).rawValue
+        return UsageData(
+            service: .claude,
+            fiveHourUsage: fiveHour ?? zeroPercent,
+            weeklyUsage: sevenDay ?? zeroPercent,
+            lastUpdated: Date(timeIntervalSince1970: savedAt),
             isAvailable: true,
             planName: planName,
             accountLabel: accountLabel,
@@ -519,9 +627,8 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         let now = self.now()
         let fiveHour = validCachedMetric(forKey: cacheKey("fiveHour"), now: now)
         let sevenDay = validCachedMetric(forKey: cacheKey("sevenDay"), now: now)
+        guard fiveHour != nil || sevenDay != nil || hasLiveScopedCache(now: now) else { throw error }
         let scoped = cachedScopedMetrics(now: now)
-
-        guard fiveHour != nil || sevenDay != nil || !scoped.isEmpty else { throw error }
 
         let zeroPercent = UsageMetric(used: 0, total: 100, unit: .percent, resetTime: nil)
         let planName = (defaults.string(forKey: "claudePlan")
@@ -730,6 +837,12 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         }
         tokenCache[cacheKey] = (token, now)
         return token
+    }
+
+    static func invalidateTokenCache(services: [String]) {
+        tokenCacheLock.lock()
+        tokenCache.removeValue(forKey: services.joined(separator: "\n"))
+        tokenCacheLock.unlock()
     }
 
     static func resetTokenCache() {

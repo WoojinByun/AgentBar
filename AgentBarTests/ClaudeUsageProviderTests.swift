@@ -821,10 +821,15 @@ final class ClaudeUsageProviderTests: XCTestCase {
     // MARK: - Model-scoped weekly limits (Fable)
 
     /// Shape observed from the live API on 2026-12-09: the Fable limit is only in `limits`.
-    private static func scopedUsageJSON(fiveHour: Double = 36, sevenDay: Double = 75, fable: Double? = 17) -> Data {
+    private static func scopedUsageJSON(
+        fiveHour: Double = 36,
+        sevenDay: Double = 75,
+        fable: Double? = 17,
+        fableResetsAt: String = "2099-01-03T15:00:00.305155+00:00"
+    ) -> Data {
         let fableEntry = fable.map { """
             ,{"kind": "weekly_scoped", "group": "weekly", "percent": \($0), "severity": "normal",
-              "resets_at": "2099-01-03T15:00:00.305155+00:00",
+              "resets_at": "\(fableResetsAt)",
               "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null},
               "is_active": false, "percent_precise": 16.2}
             """ } ?? ""
@@ -961,6 +966,229 @@ final class ClaudeUsageProviderTests: XCTestCase {
         XCTAssertEqual(retried.extraUsage.first?.metric.used, 54)
     }
 
+    // MARK: - Expired scoped limits and frugal API use
+
+    /// 2033-05-18T03:33:20Z; the Fable reset below is one hour later.
+    private static let nearFableReset = "2033-05-18T04:33:20+00:00"
+
+    func testExpiredScopedLimitKeepsZeroRowWhileAPIUnavailable() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Date(timeIntervalSince1970: 2_000_000_000))
+        let provider = makeClockedProvider(defaults: defaults, clock: clock)
+
+        MockURLProtocol.stubResponse(
+            data: Self.scopedUsageJSON(fable: 40, fableResetsAt: Self.nearFableReset), statusCode: 200
+        )
+        _ = try await provider.fetchUsage()
+
+        // The Fable week rolls over while the API answers 429: like 5h/7d after their
+        // reset, the row stays and shows 0% with no reset time instead of vanishing.
+        clock.advance(by: 2 * 3600)
+        MockURLProtocol.stubResponse(data: Self.rateLimitedBody, statusCode: 429, headers: ["retry-after": "0"])
+        let stale = try await provider.fetchUsage()
+        XCTAssertEqual(stale.weeklyUsage?.used, 75)
+        XCTAssertEqual(stale.extraUsage.map(\.label), ["Fable"])
+        XCTAssertEqual(stale.extraUsage.first?.metric.used, 0)
+        XCTAssertNil(stale.extraUsage.first?.metric.resetTime)
+        XCTAssertNotNil(stale.statusMessage)
+
+        // The next successful answer restores the real value and its new reset.
+        clock.advance(by: 120)
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(fable: 3), statusCode: 200)
+        let recovered = try await provider.fetchUsage()
+        XCTAssertEqual(recovered.extraUsage.first?.metric.used, 3)
+        XCTAssertNotNil(recovered.extraUsage.first?.metric.resetTime)
+
+        // Only a successful answer that no longer reports the limit removes the row
+        // (once its cached value has expired).
+        clock.advance(by: 120)
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(fable: 3, fableResetsAt: "2033-05-18T06:00:00+00:00"), statusCode: 200)
+        _ = try await provider.fetchUsage()
+        clock.advance(by: 3 * 3600)
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(fable: nil), statusCode: 200)
+        let dropped = try await provider.fetchUsage()
+        XCTAssertTrue(dropped.extraUsage.isEmpty)
+    }
+
+    func testExpiredScopedLimitOnStatusLinePathShowsZeroWhenRefreshFails() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Self.statusLineNow)
+        let box = SnapshotBox(Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 8, sevenDay: 1))
+        let provider = makeStatusLineProvider(defaults: defaults, clock: clock, snapshot: box, scopedRefreshInterval: 1200)
+        MockURLProtocol.stubResponse(
+            data: Self.scopedUsageJSON(fable: 12, fableResetsAt: Self.nearFableReset), statusCode: 200
+        )
+        let first = try await provider.fetchUsage()
+        XCTAssertEqual(first.extraUsage.first?.metric.used, 12)
+
+        clock.advance(by: 2 * 3600)
+        box.value = Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 9, sevenDay: 1)
+        MockURLProtocol.stubResponse(data: Data(), statusCode: 401)
+        let usage = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 2)
+        XCTAssertEqual(usage.fiveHourUsage.used, 9)
+        XCTAssertNil(usage.statusMessage)
+        XCTAssertEqual(usage.extraUsage.map(\.label), ["Fable"])
+        XCTAssertEqual(usage.extraUsage.first?.metric.used, 0)
+        XCTAssertNil(usage.extraUsage.first?.metric.resetTime)
+    }
+
+    func testRecentStatusLineCacheIsShownWithoutAPIOrNotice() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Self.statusLineNow)
+        let snapshotTime = clock.now()
+        let box = SnapshotBox(Self.statusLineSnapshot(receivedAt: snapshotTime, fiveHour: 8, sevenDay: 1))
+        let provider = makeStatusLineProvider(defaults: defaults, clock: clock, snapshot: box)
+        _ = try await provider.fetchUsage()
+
+        // Between turns the snapshot ages out, but its values are still current: no API
+        // call (which would add to the 429s) and no "Rate limited" notice even in backoff.
+        defaults.set(clock.now().addingTimeInterval(3600).timeIntervalSince1970,
+                     forKey: "claudeUsageCache.rateLimitedUntil")
+        clock.advance(by: ClaudeUsageProvider.statusLineCacheGrace - 1)
+        let recent = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 0)
+        XCTAssertEqual(recent.fiveHourUsage.used, 8)
+        XCTAssertEqual(recent.weeklyUsage?.used, 1)
+        XCTAssertEqual(recent.lastUpdated, snapshotTime)
+        XCTAssertNil(recent.statusMessage)
+
+        // Past the grace the API decides again; in backoff that is the stale notice.
+        clock.advance(by: 2)
+        let stale = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 0)
+        XCTAssertEqual(stale.weeklyUsage?.used, 1)
+        XCTAssertNotNil(stale.statusMessage)
+    }
+
+    func testRecentAPIDataDoesNotSkipTheAPI() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Self.statusLineNow)
+        let provider = makeStatusLineProvider(defaults: defaults, clock: clock, snapshot: SnapshotBox(nil))
+        MockURLProtocol.stubResponse(data: Self.usageJSON(fiveHour: 10, sevenDay: 20), statusCode: 200)
+        _ = try await provider.fetchUsage()
+        clock.advance(by: 120)
+        _ = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 2)
+    }
+
+    func testScopedRefreshDefaultsToTwentyMinutesWithGrowingFailureRetry() async throws {
+        XCTAssertEqual(ClaudeUsageProvider.scopedLimitsRefreshInterval, 20 * 60)
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Self.statusLineNow)
+        let box = SnapshotBox(nil)
+        let provider = makeStatusLineProvider(
+            defaults: defaults, clock: clock, snapshot: box,
+            scopedRefreshInterval: ClaudeUsageProvider.scopedLimitsRefreshInterval
+        )
+        func poll(after seconds: TimeInterval) async throws {
+            clock.advance(by: seconds)
+            box.value = Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 8, sevenDay: 1)
+            _ = try await provider.fetchUsage()
+        }
+
+        // Server errors (not 429) retry after 60s, then 120s, 240s...
+        MockURLProtocol.stubResponse(data: Data(), statusCode: 500)
+        try await poll(after: 0)
+        XCTAssertEqual(MockURLProtocol.requestCount, 1)
+        try await poll(after: 61)
+        XCTAssertEqual(MockURLProtocol.requestCount, 2)
+        try await poll(after: 119)
+        XCTAssertEqual(MockURLProtocol.requestCount, 2, "second failure waits 120s")
+        try await poll(after: 2)
+        XCTAssertEqual(MockURLProtocol.requestCount, 3)
+        try await poll(after: 239)
+        XCTAssertEqual(MockURLProtocol.requestCount, 3, "third failure waits 240s")
+
+        // A success resets the retry delay and the next refresh waits the full 20 minutes.
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(fable: 5), statusCode: 200)
+        try await poll(after: 2)
+        XCTAssertEqual(MockURLProtocol.requestCount, 4)
+        try await poll(after: 19 * 60)
+        XCTAssertEqual(MockURLProtocol.requestCount, 4)
+        try await poll(after: 61)
+        XCTAssertEqual(MockURLProtocol.requestCount, 5)
+    }
+
+    func testScopedRefreshesOfTwoAccountsAreSpacedApart() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Self.statusLineNow)
+        let second = ClaudeAccount(label: "two", configDir: "/tmp/agentbar-test-claude-2")
+        let orgs: [UUID: String] = [ClaudeAccount.defaultLoginID: "org-A", second.id: "org-B"]
+        func provider(_ account: ClaudeAccount) -> ClaudeUsageProvider {
+            ClaudeUsageProvider(
+                session: MockURLProtocol.session(),
+                credentialProvider: { "test-token" },
+                defaults: defaults,
+                account: account,
+                now: { clock.now() },
+                statusLineSnapshot: { account in
+                    Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 1, sevenDay: 2, org: orgs[account.id])
+                },
+                accountOrganization: { orgs[$0.id] },
+                scopedRefreshInterval: 1200
+            )
+        }
+        MockURLProtocol.stubResponse(data: Self.scopedUsageJSON(fable: 5), statusCode: 200)
+
+        // Both are due on the same poll; only the first one asks the API.
+        _ = try await provider(.defaultLogin).fetchUsage()
+        _ = try await provider(second).fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 1)
+
+        clock.advance(by: ClaudeUsageProvider.scopedAccountSpacing + 1)
+        _ = try await provider(.defaultLogin).fetchUsage()
+        _ = try await provider(second).fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 2, "the second account fetches on a later poll")
+    }
+
+    func testUnauthorizedTokenIsNotResentUntilItChangesOrTheDelayPasses() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Date(timeIntervalSince1970: 2_000_000_000))
+        let token = TokenBox("old-token")
+        let provider = ClaudeUsageProvider(
+            session: MockURLProtocol.session(),
+            credentialProvider: { token.value },
+            defaults: defaults,
+            now: { clock.now() }
+        )
+        MockURLProtocol.stubResponse(data: Self.usageJSON(fiveHour: 10, sevenDay: 20), statusCode: 200)
+        _ = try await provider.fetchUsage()
+
+        MockURLProtocol.stubResponse(data: Data(), statusCode: 401)
+        clock.advance(by: 120)
+        let rejected = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 2)
+        XCTAssertEqual(rejected.weeklyUsage?.used, 20)
+        XCTAssertEqual(rejected.statusMessage, "Update failed — showing last known usage")
+        XCTAssertFalse(String(describing: defaults.dictionaryRepresentation()).contains("old-token"),
+                       "only a fingerprint of the token is stored")
+
+        clock.advance(by: 120)
+        _ = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 2, "the rejected token is not sent again")
+
+        // Claude Code refreshed the login: the new token is tried right away.
+        token.value = "new-token"
+        MockURLProtocol.stubResponse(data: Self.usageJSON(fiveHour: 11, sevenDay: 21), statusCode: 200)
+        let refreshed = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 3)
+        XCTAssertEqual(refreshed.weeklyUsage?.used, 21)
+        XCTAssertNil(refreshed.statusMessage)
+
+        // The same token is retried after the delay in case the 401 was transient.
+        MockURLProtocol.stubResponse(data: Data(), statusCode: 401)
+        clock.advance(by: 120)
+        _ = try? await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 4)
+        clock.advance(by: ClaudeUsageProvider.rejectedTokenRetryDelay - 1)
+        _ = try? await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 4)
+        clock.advance(by: 2)
+        _ = try? await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, 5)
+    }
+
     // MARK: - Statusline snapshots
 
     private static let statusLineNow = Date(timeIntervalSince1970: 2_000_000_000)
@@ -1079,9 +1307,9 @@ final class ClaudeUsageProviderTests: XCTestCase {
         let provider = makeStatusLineProvider(defaults: defaults, clock: clock, snapshot: box)
         _ = try await provider.fetchUsage()
 
-        // The snapshot ages out and the API is rate limited: the stale notice must
-        // show the statusline values and the statusline observation time.
-        clock.advance(by: 120)
+        // The snapshot's values are past the cache grace and the API is rate limited:
+        // the stale notice must show the statusline values and observation time.
+        clock.advance(by: ClaudeUsageProvider.statusLineCacheGrace + 1)
         MockURLProtocol.stubResponse(data: Self.rateLimitedBody, statusCode: 429, headers: ["retry-after": "0"])
         let stale = try await provider.fetchUsage()
 
@@ -1340,6 +1568,18 @@ private final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+private final class TokenBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: String?
+
+    init(_ value: String?) { current = value }
+
+    var value: String? {
+        get { lock.lock(); defer { lock.unlock() }; return current }
+        set { lock.lock(); current = newValue; lock.unlock() }
+    }
 }
 
 private final class SnapshotBox: @unchecked Sendable {
