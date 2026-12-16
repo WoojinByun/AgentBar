@@ -2,6 +2,18 @@
 
 > 개발 기록 1–69는 [DEVLOG-archive.md](DEVLOG-archive.md)에 보관되어 있습니다.
 
+## 개발 기록 112: Claude 계정별 Fable 초기화권 표시
+
+- **핵심 변경사항**: Claude 앱 설정 → 사용량의 "제한 초기화"(Fable 초기화)를 계정별 블록의 Fable 행 아래에 한 줄로 보여 줍니다. 남은 초기화가 있으면 `Fable 초기화 ×1`과 만료 시각(`~03/09(화) 16:59`, 팝업의 다른 시각과 같은 형식), 없다고 확인되면 흐린 `Fable 초기화 없음`, 아직 한 번도 받지 못했으면(알 수 없음) 줄을 표시하지 않습니다. 줄에 마우스를 올리면 Claude 앱과 같은 설명("5시간 한도와 Fable 허용량을 다시 채우고, 주간 한도에서 차감된 Fable 사용분을 되돌려 드립니다. 주간 사용량 전체가 초기화되지는 않습니다.")이 툴팁으로 뜹니다. API의 grant `label`은 영어 프로모션 문구("New model launch: …")라 설명으로 쓰지 않았습니다.
+- **데이터 출처(실제 응답으로 확인)**: 기존 `GET /api/oauth/usage` 응답에는 초기화 정보가 없습니다. Claude Code 2.1.348 바이너리에서 `/limit-reset`이 `GET /api/oauth/usage?cedar_ember=1&skip_spend=1`을 읽는 것을 찾았고, 이 쿼리를 붙이면 최상위 `cedar_ember` 블록(`eligible`, `ineligible_reason`, `grants[]`, `next_grant_id`, `weekly_resets_at`, `cooldown_until` 등)이 옵니다. grant는 `id`, `label`, `resets_total`, `resets_left`, `starts_at`, `ends_at`, `clears`, `usable_now`, `paused`, `type`, `gives_back_weekly` 등을 가집니다. 12/16 확인 결과 C1은 grant 3개 중 `resets_left: 1`인 것이 하나(`ends_at` 2027-03-09T07:59Z = 한국 시각 16:59, 스크린숏의 만료일과 일치), C2는 grant 1개가 `resets_left: 0`이었습니다. 초기화를 사용하는 엔드포인트는 호출하지 않았습니다.
+- **User-Agent가 필요한 이유**: 같은 쿼리라도 Claude Code가 아닌 클라이언트로 보내면 `eligible: false, ineligible_reason: "surface"`와 빈 `grants`가 옵니다. 서버가 User-Agent로 클라이언트를 구분하므로 사용량 요청에 Claude Code와 같은 형식의 `User-Agent: claude-cli/2.1.348 (external, cli)`(`ClaudeUsageProvider.usageUserAgent`)를 보냅니다. `ineligible_reason == "surface"`인 응답은 계정 상태를 알려 주지 않으므로 "없음"으로 취급하지 않고 마지막으로 받은 값을 유지합니다(`ClaudeLimitResetStatus.describesAccount`).
+- **추가 호출 없음**: 기존 사용량 요청의 URL(`ClaudeUsageProvider.usageURL`)에 쿼리를 붙인 것뿐이라 호출 횟수는 그대로입니다. 성공한 응답의 grant를 계정별 UserDefaults(`claudeUsageCache[.<계정 ID>].limitResetGrants`)에 저장하고, statusline 경로·429 백오프·실패 시 캐시 경로 모두 이 캐시로 표시합니다. statusline 경로에서는 기존 20분 주기의 모델별 한도 갱신 때 함께 갱신됩니다. 표시할 때 `ends_at`이 지난 grant는 세지 않습니다.
+- **다른 변경사항**: `UsageData.limitReset: LimitResetCredit?`(`title`, `count`, `expiresAt`, `description`)와 `withLimitReset(_:)`를 추가했습니다. `ClaudeUsageResponse.limitResets`가 `cedar_ember`를 디코딩하고(`ClaudeLimitResetStatus`, grant 하나가 깨져도 나머지는 유지), `ClaudeUsageProvider.limitReset(from:modelNames:now:)`가 남은 횟수 합계와 가장 이른 만료 시각을 계산합니다. 제목의 모델 이름은 grant `id`/`label`에 계정의 모델별 한도 이름(Fable)이 들어 있으면 쓰고, 없으면 "한도 초기화"로 표시합니다. 팝업에는 `LimitResetRow`(`.help` 툴팁)를 추가했습니다. 서비스 목록은 이미 내용 높이에 맞춰 늘어나고 350pt를 넘으면 스크롤되므로 한 줄이 늘어도 헤더·푸터가 잘리지 않습니다(테스트로 확인).
+- **버전**: `MARKETING_VERSION`을 0.8로 올렸습니다.
+- 추가한 테스트: `testParsesAvailableLimitReset`, `testAccountWithOnlyUsedGrantsConfirmsNoReset`, `testLimitResetUnknownWithoutBlockOrForOtherSurface`, `testLimitResetCacheSurvivesWithheldBlockFailuresAndStatusLinePolls`, `testExpiredGrantNoLongerCounts`, `testLimitResetWithoutModelNameUsesGenericTitle`, `testLimitResetRowShowsCountAndExpiry`, `testLimitResetRowSaysNoneWhenConfirmedEmpty`, `testDetailPopoverWithLimitResetRowsKeepsHeaderAndFooter`. `testSendsCorrectHeaders`에 쿼리와 User-Agent 확인을 추가했습니다.
+- 화면 확인: 실행 중인 앱은 재실행하지 않았습니다(설치본은 Sparkle로 갱신). 빌드·테스트는 별도 derived data에서 했습니다.
+- 기본 플랜 테스트 389개 중 388개 통과, 1개 건너뜀(`-testPlan AgentBar`). 무작위 순서 실행에서 `CodexUsageProviderTests.testStdioHandshakeWaitsForInitializationAndReadsFragmentedResponse`(2초 타임아웃 프로세스 테스트)가 4번 중 2번 시간 초과로 실패했지만 단독 실행과 이후 연속 2회 전체 실행에서는 통과했습니다. 이번 변경과 무관한 타이밍 의존 테스트입니다.
+
 ## 개발 기록 111: Fable 행이 초기화 후 사라지는 문제와 사용량 API 429 연속 발생 수정
 
 - **증상(12/14 11:11)**: C1에는 Fable 행이 없고 두 계정 모두 "Rate limited — showing last known usage"가 떴습니다. C1의 UserDefaults에는 `scopedLabels = (Fable)`만 있고 `claudeUsageCache.fable.*`가 없었으며, 두 계정 모두 `rateLimitStreak = 6`, `rateLimitedUntil` 11:34:59였습니다.

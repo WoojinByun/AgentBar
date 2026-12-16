@@ -19,6 +19,9 @@ struct UsageData: Identifiable, Sendable {
     let accountIndex: Int?
     /// Extra limit rows shown under the 5h/7d rows, e.g. Claude's per-model weekly limit ("Fable").
     let extraUsage: [NamedUsageMetric]
+    /// Claude limit reset held by the account ("Fable 초기화"). Nil when unknown
+    /// (never fetched); a value with `count == 0` means the API confirmed none.
+    let limitReset: LimitResetCredit?
 
     init(
         service: ServiceType,
@@ -34,7 +37,8 @@ struct UsageData: Identifiable, Sendable {
         statusMessage: String? = nil,
         accountLabel: String? = nil,
         accountIndex: Int? = nil,
-        extraUsage: [NamedUsageMetric] = []
+        extraUsage: [NamedUsageMetric] = [],
+        limitReset: LimitResetCredit? = nil
     ) {
         self.service = service
         self.fiveHourUsage = fiveHourUsage
@@ -50,10 +54,20 @@ struct UsageData: Identifiable, Sendable {
         self.accountLabel = accountLabel
         self.accountIndex = accountIndex
         self.extraUsage = extraUsage
+        self.limitReset = limitReset
     }
 
     /// Copy with `extraUsage` replaced.
     func withExtraUsage(_ extraUsage: [NamedUsageMetric]) -> UsageData {
+        copy(extraUsage: extraUsage, limitReset: limitReset)
+    }
+
+    /// Copy with `limitReset` replaced.
+    func withLimitReset(_ limitReset: LimitResetCredit?) -> UsageData {
+        copy(extraUsage: extraUsage, limitReset: limitReset)
+    }
+
+    private func copy(extraUsage: [NamedUsageMetric], limitReset: LimitResetCredit?) -> UsageData {
         UsageData(
             service: service,
             fiveHourUsage: fiveHourUsage,
@@ -68,7 +82,8 @@ struct UsageData: Identifiable, Sendable {
             statusMessage: statusMessage,
             accountLabel: accountLabel,
             accountIndex: accountIndex,
-            extraUsage: extraUsage
+            extraUsage: extraUsage,
+            limitReset: limitReset
         )
     }
 
@@ -88,6 +103,20 @@ struct NamedUsageMetric: Identifiable, Sendable {
     let metric: UsageMetric
 
     var id: String { label }
+}
+
+/// A limit reset the account can use, e.g. Claude's "Fable 초기화".
+struct LimitResetCredit: Equatable, Sendable {
+    /// Row title without the count, e.g. "Fable 초기화".
+    let title: String
+    /// Resets left across all grants; 0 means the account confirmed has none.
+    let count: Int
+    /// Earliest expiry among the grants that still have resets left.
+    let expiresAt: Date?
+    /// What using the reset does; shown as the row's tooltip.
+    let description: String
+
+    var isAvailable: Bool { count > 0 }
 }
 
 struct UsageResetCredits: Decodable, Sendable {

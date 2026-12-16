@@ -217,6 +217,9 @@ struct ServiceDetailRow: View {
             ForEach(data.extraUsage) { extra in
                 MetricRow(label: extra.label, metric: extra.metric, showsExactResetTime: true)
             }
+            if let limitReset = data.limitReset {
+                LimitResetRow(reset: limitReset)
+            }
             if let credits = data.resetCredits {
                 Text("Resets available: \(credits.availableCount)")
                     .font(.caption)
@@ -247,6 +250,37 @@ struct ServiceDetailRow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// Claude limit reset ("Fable 초기화 ×1 · ~03/09(화) 16:59"); muted "… 없음" when the
+/// account has none. Hovering shows what the reset does.
+struct LimitResetRow: View {
+    let reset: LimitResetCredit
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "arrow.counterclockwise.circle")
+                .font(.system(size: 9))
+            Text(Self.titleText(for: reset))
+            Spacer()
+            if let expiry = Self.expiryText(for: reset) {
+                Text(expiry)
+            }
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(reset.isAvailable ? .secondary : .tertiary)
+        .contentShape(Rectangle())
+        .help(reset.description)
+    }
+
+    static func titleText(for reset: LimitResetCredit) -> String {
+        reset.isAvailable ? "\(reset.title) ×\(reset.count)" : "\(reset.title) 없음"
+    }
+
+    static func expiryText(for reset: LimitResetCredit, timeZone: TimeZone = .current) -> String? {
+        guard reset.isAvailable, let expiresAt = reset.expiresAt else { return nil }
+        return "~" + MetricRow.resetTimestampText(for: expiresAt, timeZone: timeZone)
     }
 }
 

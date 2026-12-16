@@ -206,6 +206,57 @@ final class DetailPopoverViewTests: XCTestCase {
         XCTAssertFalse(MetricRow.showsExactResetTime(for: "1d"))
     }
 
+    // MARK: - Limit reset row
+
+    private static let seoul = TimeZone(identifier: "Asia/Seoul")!
+
+    func testLimitResetRowShowsCountAndExpiry() {
+        let reset = LimitResetCredit(
+            title: "Fable 초기화", count: 1,
+            expiresAt: DateUtils.parseISO8601("2027-03-09T07:59:00+00:00"), description: "desc"
+        )
+        XCTAssertEqual(LimitResetRow.titleText(for: reset), "Fable 초기화 ×1")
+        XCTAssertEqual(LimitResetRow.expiryText(for: reset, timeZone: Self.seoul), "~03/09(화) 16:59")
+    }
+
+    func testLimitResetRowSaysNoneWhenConfirmedEmpty() {
+        let reset = LimitResetCredit(title: "Fable 초기화", count: 0, expiresAt: nil, description: "desc")
+        XCTAssertEqual(LimitResetRow.titleText(for: reset), "Fable 초기화 없음")
+        XCTAssertNil(LimitResetRow.expiryText(for: reset, timeZone: Self.seoul))
+    }
+
+    func testDetailPopoverWithLimitResetRowsKeepsHeaderAndFooter() {
+        let viewModel = UsageViewModel(providers: [])
+        let fable = NamedUsageMetric(
+            label: "Fable", metric: UsageMetric(used: 47, total: 100, unit: .percent, resetTime: nil)
+        )
+        viewModel.usageData = [
+            UsageData.mock(service: .claude).withExtraUsage([fable]).withLimitReset(
+                LimitResetCredit(title: "Fable 초기화", count: 1, expiresAt: Date().addingTimeInterval(86_400), description: "d")
+            ),
+            UsageData.mock(service: .claude).withExtraUsage([fable]).withLimitReset(
+                LimitResetCredit(title: "Fable 초기화", count: 0, expiresAt: nil, description: "d")
+            ),
+            UsageData.mock(service: .codex),
+        ]
+
+        let rendered = renderPopover(viewModel: viewModel)
+        let scrollView = waitForScrollViewLayout(in: rendered.hostingView)
+        let fittingSize = waitForFittingSize(of: rendered.hostingView)
+        guard let scrollView else { return XCTFail("Expected a scroll view") }
+
+        XCTAssertEqual(
+            scrollView.contentView.bounds.height,
+            scrollView.documentView?.bounds.height ?? 0,
+            accuracy: 1.0,
+            "the extra reset lines fit without scrolling"
+        )
+        let scrollFrame = scrollView.convert(scrollView.bounds, to: rendered.hostingView)
+        XCTAssertGreaterThan(fittingSize.height - scrollFrame.height, 80, "header and footer stay outside the list")
+
+        withExtendedLifetime(rendered.window) {}
+    }
+
     private func makeUsageRows(count: Int) -> [UsageData] {
         let services = ServiceType.allCases
         return (0..<count).map { index in

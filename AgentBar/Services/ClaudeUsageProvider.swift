@@ -15,10 +15,17 @@ struct ClaudeUsageResponse: Decodable, Sendable {
     private let windows: [String: ClaudeUsageWindow]
     /// Model-scoped weekly limits from the `limits` array, in response order.
     let scopedWeeklyLimits: [ClaudeScopedLimit]
+    /// Limit resets (`cedar_ember`), present only when requested with `?cedar_ember=1`.
+    let limitResets: ClaudeLimitResetStatus?
 
-    init(windows: [String: ClaudeUsageWindow] = [:], scopedWeeklyLimits: [ClaudeScopedLimit] = []) {
+    init(
+        windows: [String: ClaudeUsageWindow] = [:],
+        scopedWeeklyLimits: [ClaudeScopedLimit] = [],
+        limitResets: ClaudeLimitResetStatus? = nil
+    ) {
         self.windows = windows
         self.scopedWeeklyLimits = scopedWeeklyLimits
+        self.limitResets = limitResets
     }
 
     init(from decoder: Decoder) throws {
@@ -36,6 +43,9 @@ struct ClaudeUsageResponse: Decodable, Sendable {
             try? container.decodeIfPresent([LossyLimit].self, forKey: $0)
         } ?? []
         self.scopedWeeklyLimits = limits.compactMap { $0.value?.scopedWeeklyLimit }
+        self.limitResets = DynamicCodingKey(stringValue: "cedar_ember").flatMap {
+            try? container.decodeIfPresent(ClaudeLimitResetStatus.self, forKey: $0)
+        }
     }
 
     func mergedWindow(for baseKey: String) -> ClaudeUsageWindow? {
@@ -107,6 +117,50 @@ struct ClaudeUsageLimit: Decodable, Sendable {
             return nil
         }
         return ClaudeScopedLimit(label: name, utilization: utilization, resetsAt: resets_at)
+    }
+}
+
+/// The usage API's limit-reset block (`cedar_ember`), as Claude Code's `/limit-reset` reads it:
+/// `{"eligible": true, "ineligible_reason": null, "grants": [{"id": "...", "label": "...",
+/// "resets_total": 1, "resets_left": 1, "starts_at": "...", "ends_at": "...", "usable_now": true, ...}], ...}`.
+/// A request whose client is not Claude Code gets `eligible: false, ineligible_reason: "surface"`
+/// with no grants, which says nothing about what the account holds.
+struct ClaudeLimitResetStatus: Decodable, Equatable, Sendable {
+    struct Grant: Codable, Equatable, Sendable {
+        let id: String?
+        let label: String?
+        let resets_left: Int?
+        let ends_at: String?
+    }
+
+    let eligible: Bool?
+    let ineligible_reason: String?
+    let grants: [Grant]
+
+    init(eligible: Bool? = true, ineligible_reason: String? = nil, grants: [Grant]) {
+        self.eligible = eligible
+        self.ineligible_reason = ineligible_reason
+        self.grants = grants
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case eligible, ineligible_reason, grants
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        eligible = try? container.decodeIfPresent(Bool.self, forKey: .eligible)
+        ineligible_reason = try? container.decodeIfPresent(String.self, forKey: .ineligible_reason)
+        let lossy = (try? container.decodeIfPresent([LossyGrant].self, forKey: .grants)) ?? []
+        grants = lossy.compactMap(\.value)
+    }
+
+    /// False when the server withheld the grants because of the requesting client.
+    var describesAccount: Bool { ineligible_reason != "surface" }
+
+    private struct LossyGrant: Decodable {
+        let value: Grant?
+        init(from decoder: Decoder) throws { value = try? Grant(from: decoder) }
     }
 }
 
@@ -247,7 +301,12 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
     /// Nil disables the scoped-limit API refresh on the statusline path.
     private let scopedRefreshInterval: TimeInterval?
 
-    static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage")!
+    /// `cedar_ember=1` adds the limit-reset block; `skip_spend=1` drops the unused spend block.
+    /// Both are what Claude Code itself sends, so the call count does not change.
+    static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1")!
+    /// The server only reports limit-reset grants to Claude Code clients
+    /// (others get `ineligible_reason: "surface"`), which it tells apart by User-Agent.
+    static let usageUserAgent = "claude-cli/2.1.348 (external, cli)"
 
     private static let tokenCacheLock = NSLock()
     private static let defaultCacheTTL: TimeInterval = 60
@@ -301,6 +360,13 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
     }
 
     func fetchUsage() async throws -> UsageData {
+        let usage = try await fetchLimits()
+        // A login that is missing shows no limit rows, so no reset line either.
+        guard usage.showsFiveHourUsage else { return usage }
+        return usage.withLimitReset(cachedLimitReset(now: now()))
+    }
+
+    private func fetchLimits() async throws -> UsageData {
         // Claude Code's statusline reports rate limits from its own API responses,
         // so a recent one costs no request to the heavily rate-limited usage API.
         if let snapshot = statusLineSnapshot?(account),
@@ -406,6 +472,7 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         var request = URLRequest(url: Self.usageURL, timeoutInterval: 10)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+        request.setValue(Self.usageUserAgent, forHTTPHeaderField: "User-Agent")
         defaults.set(now().timeIntervalSince1970, forKey: cacheKey("scopedFetchedAt"))
 
         let (data, response) = try await session.data(for: request)
@@ -426,7 +493,65 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         clearRateLimit()
         clearRejectedToken()
         defaults.removeObject(forKey: cacheKey("scopedFailureStreak"))
-        return (try? JSONDecoder().decode(ClaudeUsageResponse.self, from: data)) ?? ClaudeUsageResponse()
+        let usage = (try? JSONDecoder().decode(ClaudeUsageResponse.self, from: data)) ?? ClaudeUsageResponse()
+        saveLimitResets(usage.limitResets)
+        return usage
+    }
+
+    // MARK: - Limit resets ("Fable 초기화")
+
+    /// Tooltip text, worded as in the Claude app's usage settings.
+    static func limitResetDescription(modelName: String?) -> String {
+        guard let modelName else {
+            return "5시간 한도를 다시 채웁니다. 주간 사용량 전체가 초기화되지는 않습니다."
+        }
+        return "5시간 한도와 \(modelName) 허용량을 다시 채우고, 주간 한도에서 차감된 \(modelName) 사용분을 되돌려 드립니다. 주간 사용량 전체가 초기화되지는 않습니다."
+    }
+
+    /// Keeps the grants of a response that describes the account. A response without
+    /// the block, or one withheld for the client surface, leaves the last known grants.
+    private func saveLimitResets(_ status: ClaudeLimitResetStatus?) {
+        guard let status, status.describesAccount,
+              let data = try? JSONEncoder().encode(status.grants) else { return }
+        defaults.set(data, forKey: cacheKey("limitResetGrants"))
+    }
+
+    /// The account's resets from the last response that reported them; nil when none
+    /// ever did. Grants past their `ends_at` no longer count.
+    private func cachedLimitReset(now: Date) -> LimitResetCredit? {
+        guard let data = defaults.data(forKey: cacheKey("limitResetGrants")),
+              let grants = try? JSONDecoder().decode([ClaudeLimitResetStatus.Grant].self, from: data) else {
+            return nil
+        }
+        return Self.limitReset(from: grants, modelNames: storedScopedLabels(), now: now)
+    }
+
+    /// Sums `resets_left` over unexpired grants. The title names the model a grant is for
+    /// ("Fable 초기화") when its id or label mentions one of the account's scoped limits.
+    static func limitReset(
+        from grants: [ClaudeLimitResetStatus.Grant],
+        modelNames: [String],
+        now: Date
+    ) -> LimitResetCredit {
+        let live = grants.compactMap { grant -> (count: Int, endsAt: Date?)? in
+            let count = grant.resets_left ?? 0
+            let endsAt = grant.ends_at.flatMap { DateUtils.parseISO8601($0) }
+            guard count > 0 else { return nil }
+            if let endsAt, endsAt <= now { return nil }
+            return (count, endsAt)
+        }
+        let candidates = (modelNames + ["Fable"]).filter { !$0.isEmpty }
+        let modelName = candidates.first { name in
+            grants.contains { grant in
+                [grant.id, grant.label].contains { $0?.range(of: name, options: .caseInsensitive) != nil }
+            }
+        }
+        return LimitResetCredit(
+            title: "\(modelName ?? "한도") 초기화",
+            count: live.reduce(0) { $0 + $1.count },
+            expiresAt: live.compactMap(\.endsAt).min(),
+            description: limitResetDescription(modelName: modelName)
+        )
     }
 
     // MARK: - Model-scoped weekly limits

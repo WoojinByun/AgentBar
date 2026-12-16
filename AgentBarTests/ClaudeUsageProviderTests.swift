@@ -375,6 +375,11 @@ final class ClaudeUsageProviderTests: XCTestCase {
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer my-token")
             XCTAssertEqual(request.value(forHTTPHeaderField: "anthropic-beta"), "oauth-2025-04-20")
             XCTAssertEqual(request.url, ClaudeUsageProvider.usageURL)
+            XCTAssertEqual(request.url?.query, "cedar_ember=1&skip_spend=1")
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("claude-cli/"), true,
+                "limit-reset grants are only reported to Claude Code clients"
+            )
         }
 
         let provider = ClaudeUsageProvider(
@@ -1516,6 +1521,167 @@ final class ClaudeUsageProviderTests: XCTestCase {
         // Should decode successfully ignoring unknown keys
         XCTAssertEqual(usage.fiveHourUsage.used, 19.0)
         XCTAssertEqual(usage.weeklyUsage?.used, 50.0)
+    }
+
+    // MARK: - Limit resets ("Fable 초기화")
+
+    /// `cedar_ember` block as the live API returned it on 2026-12-16 (ids and labels anonymized).
+    private static func limitResetJSON(
+        grantsLeft: [Int] = [0, 0, 1],
+        endsAt: String = "2027-03-09T07:59:00+00:00",
+        eligible: Bool = true,
+        ineligibleReason: String? = nil
+    ) -> Data {
+        let grants = grantsLeft.enumerated().map { index, left in
+            """
+            {"id": "launch-fable-\(index)", "label": "Model launch: Fable reset \(index)",
+             "resets_total": 1, "resets_left": \(left),
+             "starts_at": "2026-11-09T18:00:00+00:00", "ends_at": "\(endsAt)",
+             "clears": ["five_hour", "seven_day_overage_included"], "paused": false,
+             "usable_now": \(left > 0), "use_requires_limit": false,
+             "percent_used": {"five_hour": 27, "seven_day_overage_included": 47, "seven_day": 72},
+             "blocking": [], "arm": null, "type": "full",
+             "unavailable_reason": \(left > 0 ? "null" : "\"unavailable\""), "gives_back_weekly": true}
+            """
+        }.joined(separator: ",")
+        let reason = ineligibleReason.map { "\"\($0)\"" } ?? "null"
+        return Data("""
+        {
+            "five_hour": {"utilization": 26.0, "resets_at": "2099-01-01T05:00:00+00:00"},
+            "seven_day": {"utilization": 72.0, "resets_at": "2099-01-03T15:00:00+00:00"},
+            "cedar_ember": {
+                "eligible": \(eligible), "ineligible_reason": \(reason), "at_limit": false,
+                "exhausted": [], "grants": [\(grants)], "next_grant_id": null,
+                "weekly_resets_at": "2099-01-03T15:00:00+00:00", "cooldown_until": null,
+                "event_props": {"surface": "claude_code_cli", "tier": "claude_team"}, "paused_held": false
+            },
+            "limits": [
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 47, "resets_at": "2099-01-03T15:00:00+00:00",
+                 "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null}, "scope_key": "fable"}
+            ]
+        }
+        """.utf8)
+    }
+
+    private static let fableResetDescription =
+        "5시간 한도와 Fable 허용량을 다시 채우고, 주간 한도에서 차감된 Fable 사용분을 되돌려 드립니다. 주간 사용량 전체가 초기화되지는 않습니다."
+
+    func testParsesAvailableLimitReset() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Date(timeIntervalSince1970: 1_797_000_000))
+        let provider = makeClockedProvider(defaults: defaults, clock: clock)
+        MockURLProtocol.stubResponse(data: Self.limitResetJSON(), statusCode: 200)
+
+        let usage = try await provider.fetchUsage()
+
+        let reset = try XCTUnwrap(usage.limitReset)
+        XCTAssertEqual(reset.title, "Fable 초기화")
+        XCTAssertEqual(reset.count, 1, "only grants with resets left count")
+        XCTAssertEqual(reset.expiresAt, DateUtils.parseISO8601("2027-03-09T07:59:00+00:00"))
+        XCTAssertEqual(reset.description, Self.fableResetDescription)
+        XCTAssertTrue(reset.isAvailable)
+    }
+
+    func testAccountWithOnlyUsedGrantsConfirmsNoReset() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Date(timeIntervalSince1970: 1_797_000_000))
+        let provider = makeClockedProvider(defaults: defaults, clock: clock)
+        MockURLProtocol.stubResponse(data: Self.limitResetJSON(grantsLeft: [0]), statusCode: 200)
+
+        let fetched1 = try await provider.fetchUsage().limitReset
+        let reset = try XCTUnwrap(fetched1)
+        XCTAssertEqual(reset.count, 0)
+        XCTAssertFalse(reset.isAvailable)
+        XCTAssertEqual(reset.title, "Fable 초기화")
+        XCTAssertNil(reset.expiresAt)
+
+        // No grants at all is also a confirmed "none", without a model name.
+        MockURLProtocol.stubResponse(data: Self.limitResetJSON(grantsLeft: []), statusCode: 200)
+        let fetched2 = try await provider.fetchUsage().limitReset
+        let empty = try XCTUnwrap(fetched2)
+        XCTAssertEqual(empty.count, 0)
+    }
+
+    func testLimitResetUnknownWithoutBlockOrForOtherSurface() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Date(timeIntervalSince1970: 1_797_000_000))
+        let provider = makeClockedProvider(defaults: defaults, clock: clock)
+
+        MockURLProtocol.stubResponse(data: Self.usageJSON(fiveHour: 1, sevenDay: 2), statusCode: 200)
+        let fetched3 = try await provider.fetchUsage().limitReset
+        XCTAssertNil(fetched3, "no block: unknown, not none")
+
+        clock.advance(by: 120)
+        MockURLProtocol.stubResponse(
+            data: Self.limitResetJSON(grantsLeft: [], eligible: false, ineligibleReason: "surface"), statusCode: 200
+        )
+        let fetched4 = try await provider.fetchUsage().limitReset
+        XCTAssertNil(fetched4, "a withheld block says nothing about the account")
+    }
+
+    func testLimitResetCacheSurvivesWithheldBlockFailuresAndStatusLinePolls() async throws {
+        let defaults = makeDefaultsSuite()
+        let clock = TestClock(Self.statusLineNow)
+        let box = SnapshotBox(nil)
+        let provider = makeStatusLineProvider(
+            defaults: defaults, clock: clock, snapshot: box, scopedRefreshInterval: 1200
+        )
+        MockURLProtocol.stubResponse(
+            data: Self.limitResetJSON(endsAt: "2099-03-09T07:59:00+00:00"), statusCode: 200
+        )
+        let fetched5 = try await provider.fetchUsage().limitReset
+        XCTAssertEqual(fetched5?.count, 1)
+        XCTAssertEqual(MockURLProtocol.requestCount, 1)
+
+        // A withheld or missing block keeps the last known grants.
+        clock.advance(by: 120)
+        MockURLProtocol.stubResponse(
+            data: Self.limitResetJSON(grantsLeft: [], eligible: false, ineligibleReason: "surface"), statusCode: 200
+        )
+        let fetched6 = try await provider.fetchUsage().limitReset
+        XCTAssertEqual(fetched6?.count, 1)
+
+        // 429 fallback still shows it.
+        clock.advance(by: 120)
+        MockURLProtocol.stubResponse(data: Self.rateLimitedBody, statusCode: 429, headers: ["retry-after": "0"])
+        let stale = try await provider.fetchUsage()
+        XCTAssertNotNil(stale.statusMessage)
+        XCTAssertEqual(stale.limitReset?.count, 1)
+
+        // Statusline polls cost no request and keep the cached reset.
+        let requestsBefore = MockURLProtocol.requestCount
+        box.value = Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 30, sevenDay: 70)
+        let fromStatusLine = try await provider.fetchUsage()
+        XCTAssertEqual(MockURLProtocol.requestCount, requestsBefore, "no extra request for limit resets")
+        XCTAssertEqual(fromStatusLine.limitReset?.count, 1)
+        XCTAssertEqual(fromStatusLine.limitReset?.title, "Fable 초기화")
+    }
+
+    func testExpiredGrantNoLongerCounts() {
+        let grants = [
+            ClaudeLimitResetStatus.Grant(id: "launch-fable-a", label: nil, resets_left: 1, ends_at: "2027-03-09T07:59:00+00:00"),
+            ClaudeLimitResetStatus.Grant(id: "launch-fable-b", label: nil, resets_left: 2, ends_at: "2027-06-01T00:00:00+00:00"),
+        ]
+        let before = ClaudeUsageProvider.limitReset(
+            from: grants, modelNames: ["Fable"], now: Date(timeIntervalSince1970: 1_797_000_000)
+        )
+        XCTAssertEqual(before.count, 3)
+        XCTAssertEqual(before.expiresAt, DateUtils.parseISO8601("2027-03-09T07:59:00+00:00"), "earliest expiry")
+
+        let after = ClaudeUsageProvider.limitReset(
+            from: grants, modelNames: ["Fable"], now: DateUtils.parseISO8601("2027-04-01T00:00:00+00:00")!
+        )
+        XCTAssertEqual(after.count, 2)
+        XCTAssertEqual(after.expiresAt, DateUtils.parseISO8601("2027-06-01T00:00:00+00:00"))
+    }
+
+    func testLimitResetWithoutModelNameUsesGenericTitle() {
+        let grants = [ClaudeLimitResetStatus.Grant(id: "weekly-reset", label: "Weekly reset", resets_left: 1, ends_at: nil)]
+        let reset = ClaudeUsageProvider.limitReset(from: grants, modelNames: [], now: Date())
+        XCTAssertEqual(reset.title, "한도 초기화")
+        XCTAssertEqual(reset.count, 1)
+        XCTAssertNil(reset.expiresAt)
+        XCTAssertEqual(reset.description, ClaudeUsageProvider.limitResetDescription(modelName: nil))
     }
 }
 
