@@ -1574,11 +1574,14 @@ final class ClaudeUsageProviderTests: XCTestCase {
 
         let usage = try await provider.fetchUsage()
 
-        let reset = try XCTUnwrap(usage.limitReset)
+        let resets = try XCTUnwrap(usage.limitResets)
+        XCTAssertEqual(resets.count, 1, "grants of one kind share a row")
+        let reset = try XCTUnwrap(resets.first)
         XCTAssertEqual(reset.title, "Fable 초기화")
         XCTAssertEqual(reset.count, 1, "only grants with resets left count")
         XCTAssertEqual(reset.expiresAt, DateUtils.parseISO8601("2027-03-09T07:59:00+00:00"))
         XCTAssertEqual(reset.description, Self.fableResetDescription)
+        XCTAssertNil(reset.note)
         XCTAssertTrue(reset.isAvailable)
     }
 
@@ -1588,18 +1591,20 @@ final class ClaudeUsageProviderTests: XCTestCase {
         let provider = makeClockedProvider(defaults: defaults, clock: clock)
         MockURLProtocol.stubResponse(data: Self.limitResetJSON(grantsLeft: [0]), statusCode: 200)
 
-        let fetched1 = try await provider.fetchUsage().limitReset
-        let reset = try XCTUnwrap(fetched1)
+        let fetched1 = try await provider.fetchUsage().limitResets
+        XCTAssertEqual(fetched1?.count, 1)
+        let reset = try XCTUnwrap(fetched1?.first)
         XCTAssertEqual(reset.count, 0)
         XCTAssertFalse(reset.isAvailable)
         XCTAssertEqual(reset.title, "Fable 초기화")
         XCTAssertNil(reset.expiresAt)
 
         // No grants at all is also a confirmed "none", without a model name.
+        clock.advance(by: 120)
         MockURLProtocol.stubResponse(data: Self.limitResetJSON(grantsLeft: []), statusCode: 200)
-        let fetched2 = try await provider.fetchUsage().limitReset
-        let empty = try XCTUnwrap(fetched2)
-        XCTAssertEqual(empty.count, 0)
+        let fetched2 = try await provider.fetchUsage().limitResets
+        XCTAssertEqual(fetched2?.map(\.title), ["한도 초기화"])
+        XCTAssertEqual(fetched2?.first?.count, 0)
     }
 
     func testLimitResetUnknownWithoutBlockOrForOtherSurface() async throws {
@@ -1608,14 +1613,14 @@ final class ClaudeUsageProviderTests: XCTestCase {
         let provider = makeClockedProvider(defaults: defaults, clock: clock)
 
         MockURLProtocol.stubResponse(data: Self.usageJSON(fiveHour: 1, sevenDay: 2), statusCode: 200)
-        let fetched3 = try await provider.fetchUsage().limitReset
+        let fetched3 = try await provider.fetchUsage().limitResets
         XCTAssertNil(fetched3, "no block: unknown, not none")
 
         clock.advance(by: 120)
         MockURLProtocol.stubResponse(
             data: Self.limitResetJSON(grantsLeft: [], eligible: false, ineligibleReason: "surface"), statusCode: 200
         )
-        let fetched4 = try await provider.fetchUsage().limitReset
+        let fetched4 = try await provider.fetchUsage().limitResets
         XCTAssertNil(fetched4, "a withheld block says nothing about the account")
     }
 
@@ -1629,8 +1634,8 @@ final class ClaudeUsageProviderTests: XCTestCase {
         MockURLProtocol.stubResponse(
             data: Self.limitResetJSON(endsAt: "2099-03-09T07:59:00+00:00"), statusCode: 200
         )
-        let fetched5 = try await provider.fetchUsage().limitReset
-        XCTAssertEqual(fetched5?.count, 1)
+        let fetched5 = try await provider.fetchUsage().limitResets
+        XCTAssertEqual(fetched5?.first?.count, 1)
         XCTAssertEqual(MockURLProtocol.requestCount, 1)
 
         // A withheld or missing block keeps the last known grants.
@@ -1638,50 +1643,188 @@ final class ClaudeUsageProviderTests: XCTestCase {
         MockURLProtocol.stubResponse(
             data: Self.limitResetJSON(grantsLeft: [], eligible: false, ineligibleReason: "surface"), statusCode: 200
         )
-        let fetched6 = try await provider.fetchUsage().limitReset
-        XCTAssertEqual(fetched6?.count, 1)
+        let fetched6 = try await provider.fetchUsage().limitResets
+        XCTAssertEqual(fetched6?.first?.count, 1)
 
         // 429 fallback still shows it.
         clock.advance(by: 120)
         MockURLProtocol.stubResponse(data: Self.rateLimitedBody, statusCode: 429, headers: ["retry-after": "0"])
         let stale = try await provider.fetchUsage()
         XCTAssertNotNil(stale.statusMessage)
-        XCTAssertEqual(stale.limitReset?.count, 1)
+        XCTAssertEqual(stale.limitResets?.first?.count, 1)
 
         // Statusline polls cost no request and keep the cached reset.
         let requestsBefore = MockURLProtocol.requestCount
         box.value = Self.statusLineSnapshot(receivedAt: clock.now(), fiveHour: 30, sevenDay: 70)
         let fromStatusLine = try await provider.fetchUsage()
         XCTAssertEqual(MockURLProtocol.requestCount, requestsBefore, "no extra request for limit resets")
-        XCTAssertEqual(fromStatusLine.limitReset?.count, 1)
-        XCTAssertEqual(fromStatusLine.limitReset?.title, "Fable 초기화")
+        XCTAssertEqual(fromStatusLine.limitResets?.first?.count, 1)
+        XCTAssertEqual(fromStatusLine.limitResets?.map(\.title), ["Fable 초기화"])
     }
 
-    func testExpiredGrantNoLongerCounts() {
-        let grants = [
-            ClaudeLimitResetStatus.Grant(id: "launch-fable-a", label: nil, resets_left: 1, ends_at: "2027-03-09T07:59:00+00:00"),
-            ClaudeLimitResetStatus.Grant(id: "launch-fable-b", label: nil, resets_left: 2, ends_at: "2027-06-01T00:00:00+00:00"),
-        ]
-        let before = ClaudeUsageProvider.limitReset(
-            from: grants, modelNames: ["Fable"], now: Date(timeIntervalSince1970: 1_797_000_000)
-        )
-        XCTAssertEqual(before.count, 3)
-        XCTAssertEqual(before.expiresAt, DateUtils.parseISO8601("2027-03-09T07:59:00+00:00"), "earliest expiry")
+    // MARK: Per-kind limit resets
 
-        let after = ClaudeUsageProvider.limitReset(
+    private static let resetNow = Date(timeIntervalSince1970: 1_797_000_000) // 2026-12-12
+
+    private static func grant(
+        _ id: String, left: Int, endsAt: String? = "2027-03-09T07:59:00+00:00",
+        clears: [String]? = ["five_hour", "seven_day_overage_included"], label: String? = nil,
+        givesBackWeekly: Bool? = true, usableNow: Bool? = nil, reason: String? = nil,
+        paused: Bool? = false, requiresLimit: Bool? = false
+    ) -> ClaudeLimitResetStatus.Grant {
+        ClaudeLimitResetStatus.Grant(
+            id: id, label: label, resets_left: left, ends_at: endsAt, clears: clears, type: "full",
+            gives_back_weekly: givesBackWeekly, use_requires_limit: requiresLimit,
+            usable_now: usableNow ?? (left > 0), unavailable_reason: reason ?? (left > 0 ? nil : "unavailable"),
+            paused: paused
+        )
+    }
+
+    /// Live C1 shape on 2026-12-16 (ids anonymized): three Fable launch grants, one left.
+    func testLiveFableGrantsShareOneRow() throws {
+        let json = Data("""
+        [{"id": "launch-xxxx-fable", "label": "New model launch: one Fable reset for Max, Team Premium and Enterprise Premium",
+          "resets_total": 1, "resets_left": 0, "starts_at": "2026-11-09T18:00:00+00:00", "ends_at": "2027-03-09T07:59:00+00:00",
+          "clears": ["five_hour", "seven_day_overage_included"], "paused": false, "usable_now": false, "use_requires_limit": false,
+          "percent_used": {"five_hour": 19, "seven_day_overage_included": 47, "seven_day": 79}, "blocking": [], "arm": null,
+          "type": "full", "unavailable_reason": "unavailable", "gives_back_weekly": true},
+         {"id": "launch-xxxx-fable-12mo", "label": "New model launch: one more Fable reset at 12 months' tenure",
+          "resets_total": 1, "resets_left": 0, "ends_at": "2027-03-09T07:59:00+00:00",
+          "clears": ["five_hour", "seven_day_overage_included"], "paused": false, "usable_now": false,
+          "use_requires_limit": false, "blocking": [], "type": "full", "unavailable_reason": "unavailable", "gives_back_weekly": true},
+         {"id": "launch-xxxx-fable-6mo", "label": "New model launch: one more Fable reset at 6 months' tenure",
+          "resets_total": 1, "resets_left": 1, "ends_at": "2027-03-09T07:59:00+00:00",
+          "clears": ["five_hour", "seven_day_overage_included"], "paused": false, "usable_now": true,
+          "use_requires_limit": false, "blocking": [{"limit": "five_hour"}], "type": "full", "unavailable_reason": null,
+          "gives_back_weekly": true}]
+        """.utf8)
+        let grants = try JSONDecoder().decode([ClaudeLimitResetStatus.Grant].self, from: json)
+        XCTAssertEqual(grants.count, 3, "an unexpected blocking[] shape must not drop the grant")
+
+        let rows = ClaudeUsageProvider.limitResets(from: grants, modelNames: ["Fable"], now: Self.resetNow)
+        XCTAssertEqual(rows, [LimitResetCredit(
+            title: "Fable 초기화", count: 1, expiresAt: DateUtils.parseISO8601("2027-03-09T07:59:00+00:00"),
+            description: Self.fableResetDescription
+        )])
+    }
+
+    func testFiveHourAndWeeklyGrantsGetTheirOwnTitlesAndDescriptions() {
+        let rows = ClaudeUsageProvider.limitResets(from: [
+            Self.grant("weekly-1", left: 1, endsAt: "2027-01-31T00:00:00+00:00",
+                       clears: ["five_hour", "seven_day"], label: "Weekly reset", givesBackWeekly: false),
+            Self.grant("session-1", left: 2, endsAt: nil, clears: ["five_hour"], givesBackWeekly: false),
+            Self.grant("other-1", left: 1, clears: ["seven_day_cowork"], givesBackWeekly: false),
+        ], modelNames: ["Fable"], now: Self.resetNow)
+
+        XCTAssertEqual(rows.map(\.title), ["주간 한도 초기화", "5시간 초기화", "한도 초기화"])
+        XCTAssertEqual(rows.map(\.count), [1, 2, 1])
+        XCTAssertEqual(rows[0].expiresAt, DateUtils.parseISO8601("2027-01-31T00:00:00+00:00"))
+        XCTAssertNil(rows[1].expiresAt)
+        XCTAssertEqual(rows[0].description, "5시간 한도와 주간 한도를 다시 채웁니다.")
+        XCTAssertEqual(rows[1].description, "5시간 한도를 다시 채웁니다. 주간 사용량 전체가 초기화되지는 않습니다.")
+        XCTAssertEqual(rows[2].description, "사용 한도를 다시 채웁니다. 주간 사용량 전체가 초기화되지는 않습니다.")
+    }
+
+    func testMixedKindsKeepFableZeroRowNextToOtherKind() {
+        let rows = ClaudeUsageProvider.limitResets(from: [
+            Self.grant("launch-fable", left: 0),
+            Self.grant("weekly-1", left: 1, clears: ["five_hour", "seven_day"], givesBackWeekly: false),
+            Self.grant("launch-opus", left: 1, clears: ["five_hour", "seven_day_opus"]),
+        ], modelNames: ["Fable"], now: Self.resetNow)
+
+        XCTAssertEqual(rows.map(\.title), ["Fable 초기화", "주간 한도 초기화", "Opus 초기화"])
+        XCTAssertEqual(rows.map(\.count), [0, 1, 1])
+        XCTAssertNil(rows[0].expiresAt, "a kind with none left shows no expiry")
+        XCTAssertEqual(
+            rows[2].description,
+            "5시간 한도와 Opus 허용량을 다시 채우고, 주간 한도에서 차감된 Opus 사용분을 되돌려 드립니다. 주간 사용량 전체가 초기화되지는 않습니다."
+        )
+    }
+
+    func testExpiredGrantsDropOut() {
+        let grants = [
+            Self.grant("launch-fable-a", left: 1, endsAt: "2027-03-09T07:59:00+00:00"),
+            Self.grant("launch-fable-b", left: 2, endsAt: "2027-06-01T00:00:00+00:00"),
+            Self.grant("weekly-old", left: 1, endsAt: "2026-12-01T00:00:00+00:00",
+                       clears: ["five_hour", "seven_day"], givesBackWeekly: false),
+        ]
+        let before = ClaudeUsageProvider.limitResets(from: grants, modelNames: ["Fable"], now: Self.resetNow)
+        XCTAssertEqual(before.map(\.title), ["Fable 초기화"], "the expired weekly grant has no row")
+        XCTAssertEqual(before.first?.count, 3)
+        XCTAssertEqual(before.first?.expiresAt, DateUtils.parseISO8601("2027-03-09T07:59:00+00:00"), "earliest expiry")
+
+        let after = ClaudeUsageProvider.limitResets(
             from: grants, modelNames: ["Fable"], now: DateUtils.parseISO8601("2027-04-01T00:00:00+00:00")!
         )
-        XCTAssertEqual(after.count, 2)
-        XCTAssertEqual(after.expiresAt, DateUtils.parseISO8601("2027-06-01T00:00:00+00:00"))
+        XCTAssertEqual(after.first?.count, 2)
+        XCTAssertEqual(after.first?.expiresAt, DateUtils.parseISO8601("2027-06-01T00:00:00+00:00"))
+
+        let allGone = ClaudeUsageProvider.limitResets(
+            from: grants, modelNames: ["Fable"], now: DateUtils.parseISO8601("2027-07-01T00:00:00+00:00")!
+        )
+        XCTAssertEqual(allGone.map(\.title), ["한도 초기화"])
+        XCTAssertEqual(allGone.first?.count, 0)
     }
 
-    func testLimitResetWithoutModelNameUsesGenericTitle() {
-        let grants = [ClaudeLimitResetStatus.Grant(id: "weekly-reset", label: "Weekly reset", resets_left: 1, ends_at: nil)]
-        let reset = ClaudeUsageProvider.limitReset(from: grants, modelNames: [], now: Date())
-        XCTAssertEqual(reset.title, "한도 초기화")
-        XCTAssertEqual(reset.count, 1)
-        XCTAssertNil(reset.expiresAt)
-        XCTAssertEqual(reset.description, ClaudeUsageProvider.limitResetDescription(modelName: nil))
+    func testUnusableGrantGetsShortReason() {
+        let blocked = ClaudeUsageProvider.limitResets(from: [
+            Self.grant("launch-fable", left: 1, usableNow: false, reason: "blocked_seven_day"),
+        ], modelNames: ["Fable"], now: Self.resetNow)
+        XCTAssertEqual(blocked.first?.note, "주간 한도 도달로 사용 불가")
+        XCTAssertEqual(
+            blocked.first?.helpText,
+            Self.fableResetDescription + "\n현재 상태: 주간 한도 도달로 사용 불가"
+        )
+
+        let paused = ClaudeUsageProvider.limitResets(from: [
+            Self.grant("launch-fable", left: 1, usableNow: false, paused: true),
+        ], modelNames: ["Fable"], now: Self.resetNow)
+        XCTAssertEqual(paused.first?.note, "일시 중지됨")
+
+        let needsLimit = ClaudeUsageProvider.limitResets(from: [
+            Self.grant("session-1", left: 1, clears: ["five_hour"], givesBackWeekly: false,
+                       usableNow: false, reason: "needs_limit", requiresLimit: true),
+        ], modelNames: [], now: Self.resetNow)
+        XCTAssertEqual(needsLimit.first?.note, "한도 도달 시 사용 가능")
+        XCTAssertEqual(
+            needsLimit.first?.description,
+            "5시간 한도를 다시 채웁니다. 주간 사용량 전체가 초기화되지는 않습니다. 한도에 도달했을 때만 사용할 수 있습니다."
+        )
+
+        // One usable grant of the kind is enough; a used-up kind has no reason line.
+        let mixed = ClaudeUsageProvider.limitResets(from: [
+            Self.grant("a", left: 1, usableNow: false, reason: "blocked_other"),
+            Self.grant("b", left: 1),
+            Self.grant("weekly", left: 0, clears: ["seven_day"], givesBackWeekly: false),
+        ], modelNames: ["Fable"], now: Self.resetNow)
+        XCTAssertEqual(mixed.map(\.note), [nil, nil])
+    }
+
+    func testGrantCachedBeforeClearsWereKeptStillNamesModel() throws {
+        // v0.8 cached only id/label/resets_left/ends_at.
+        let cached = Data(#"[{"id":"launch-xxxx-fable-6mo","label":"New model launch","resets_left":1,"ends_at":"2027-03-09T07:59:00+00:00"},{"id":"weekly-reset","label":"Weekly reset","resets_left":1,"ends_at":null}]"#.utf8)
+        let grants = try JSONDecoder().decode([ClaudeLimitResetStatus.Grant].self, from: cached)
+        let rows = ClaudeUsageProvider.limitResets(from: grants, modelNames: [], now: Self.resetNow)
+        XCTAssertEqual(rows.map(\.title), ["Fable 초기화", "한도 초기화"])
+        XCTAssertEqual(rows.first?.description, Self.fableResetDescription)
+    }
+
+    func testOverageIncludedModelUsesAccountScopedLabel() {
+        let rows = ClaudeUsageProvider.limitResets(from: [
+            Self.grant("launch-xyz", left: 1, label: "New model launch"),
+        ], modelNames: ["Nova"], now: Self.resetNow)
+        XCTAssertEqual(rows.first?.title, "Nova 초기화")
+        XCTAssertEqual(
+            rows.first?.description,
+            "5시간 한도와 Nova 허용량을 다시 채우고, 주간 한도에서 차감된 Nova 사용분을 되돌려 드립니다. 주간 사용량 전체가 초기화되지는 않습니다."
+        )
+    }
+
+    func testKoreanParticles() {
+        XCTAssertEqual(KoreanParticle.object(after: "5시간 한도"), "를")
+        XCTAssertEqual(KoreanParticle.object(after: "Fable 허용량"), "을")
+        XCTAssertEqual(KoreanParticle.and(after: "주간 한도"), "와")
+        XCTAssertEqual(KoreanParticle.and(after: "Opus 허용량"), "과")
     }
 }
 

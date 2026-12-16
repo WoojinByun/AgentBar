@@ -19,9 +19,9 @@ struct UsageData: Identifiable, Sendable {
     let accountIndex: Int?
     /// Extra limit rows shown under the 5h/7d rows, e.g. Claude's per-model weekly limit ("Fable").
     let extraUsage: [NamedUsageMetric]
-    /// Claude limit reset held by the account ("Fable 초기화"). Nil when unknown
-    /// (never fetched); a value with `count == 0` means the API confirmed none.
-    let limitReset: LimitResetCredit?
+    /// Claude limit resets held by the account, one per kind ("Fable 초기화"). Nil when
+    /// unknown (never fetched); a row with `count == 0` means the API confirmed none.
+    let limitResets: [LimitResetCredit]?
 
     init(
         service: ServiceType,
@@ -38,7 +38,7 @@ struct UsageData: Identifiable, Sendable {
         accountLabel: String? = nil,
         accountIndex: Int? = nil,
         extraUsage: [NamedUsageMetric] = [],
-        limitReset: LimitResetCredit? = nil
+        limitResets: [LimitResetCredit]? = nil
     ) {
         self.service = service
         self.fiveHourUsage = fiveHourUsage
@@ -54,20 +54,20 @@ struct UsageData: Identifiable, Sendable {
         self.accountLabel = accountLabel
         self.accountIndex = accountIndex
         self.extraUsage = extraUsage
-        self.limitReset = limitReset
+        self.limitResets = limitResets
     }
 
     /// Copy with `extraUsage` replaced.
     func withExtraUsage(_ extraUsage: [NamedUsageMetric]) -> UsageData {
-        copy(extraUsage: extraUsage, limitReset: limitReset)
+        copy(extraUsage: extraUsage, limitResets: limitResets)
     }
 
-    /// Copy with `limitReset` replaced.
-    func withLimitReset(_ limitReset: LimitResetCredit?) -> UsageData {
-        copy(extraUsage: extraUsage, limitReset: limitReset)
+    /// Copy with `limitResets` replaced.
+    func withLimitResets(_ limitResets: [LimitResetCredit]?) -> UsageData {
+        copy(extraUsage: extraUsage, limitResets: limitResets)
     }
 
-    private func copy(extraUsage: [NamedUsageMetric], limitReset: LimitResetCredit?) -> UsageData {
+    private func copy(extraUsage: [NamedUsageMetric], limitResets: [LimitResetCredit]?) -> UsageData {
         UsageData(
             service: service,
             fiveHourUsage: fiveHourUsage,
@@ -83,7 +83,7 @@ struct UsageData: Identifiable, Sendable {
             accountLabel: accountLabel,
             accountIndex: accountIndex,
             extraUsage: extraUsage,
-            limitReset: limitReset
+            limitResets: limitResets
         )
     }
 
@@ -95,6 +95,12 @@ struct UsageData: Identifiable, Sendable {
 
     /// Orders rows of the same service by account position.
     var accountSortIndex: Int { accountIndex ?? 0 }
+
+    /// Reset rows shown in the popover: Claude's limit resets and Codex's reset credits
+    /// share one row style (title ×N, earliest expiry, tooltip).
+    func limitResetRows(now: Date = Date()) -> [LimitResetCredit] {
+        (limitResets ?? []) + (resetCredits.map { LimitResetCredit.codexRows(from: $0, now: now) } ?? [])
+    }
 }
 
 /// A usage metric with its own row label.
@@ -105,18 +111,70 @@ struct NamedUsageMetric: Identifiable, Sendable {
     var id: String { label }
 }
 
-/// A limit reset the account can use, e.g. Claude's "Fable 초기화".
-struct LimitResetCredit: Equatable, Sendable {
+/// A kind of limit reset the account can use, e.g. Claude's "Fable 초기화" or a Codex reset credit.
+struct LimitResetCredit: Equatable, Identifiable, Sendable {
     /// Row title without the count, e.g. "Fable 초기화".
     let title: String
-    /// Resets left across all grants; 0 means the account confirmed has none.
+    /// Resets left of this kind; 0 means the account is confirmed to have none.
     let count: Int
-    /// Earliest expiry among the grants that still have resets left.
+    /// Earliest expiry among the resets that are still left.
     let expiresAt: Date?
     /// What using the reset does; shown as the row's tooltip.
     let description: String
+    /// Short reason the reset can't be used right now ("일시 중지됨"), when known.
+    let note: String?
 
+    init(title: String, count: Int, expiresAt: Date?, description: String, note: String? = nil) {
+        self.title = title
+        self.count = count
+        self.expiresAt = expiresAt
+        self.description = description
+        self.note = note
+    }
+
+    var id: String { title }
     var isAvailable: Bool { count > 0 }
+
+    /// Tooltip: what the reset does, then why it can't be used now (if known).
+    var helpText: String {
+        guard isAvailable, let note, !note.isEmpty else { return description }
+        return "\(description)\n현재 상태: \(note)"
+    }
+
+    static let codexTitle = "전체 초기화"
+    static let codexDescription = "Codex 사용 한도를 다시 채웁니다. AgentBar는 초기화권을 읽기만 하고 사용하지 않습니다."
+
+    /// Codex reset credits as rows: available, unexpired credits grouped by title. When the
+    /// server gives only a count, one row carries it without an expiry.
+    static func codexRows(from credits: UsageResetCredits, now: Date) -> [LimitResetCredit] {
+        let usable = (credits.credits ?? []).filter { credit in
+            guard credit.status == "available" else { return false }
+            guard let expiresAt = credit.expiresAt else { return true }
+            return Date(timeIntervalSince1970: expiresAt) > now
+        }
+        guard !usable.isEmpty else {
+            return [LimitResetCredit(
+                title: codexTitle, count: max(credits.availableCount, 0), expiresAt: nil,
+                description: codexDescription
+            )]
+        }
+        var order: [String] = []
+        var groups: [String: [UsageResetCredit]] = [:]
+        for credit in usable {
+            let title = credit.title.flatMap { $0.isEmpty ? nil : $0 } ?? codexTitle
+            if groups[title] == nil { order.append(title) }
+            groups[title, default: []].append(credit)
+        }
+        return order.map { title in
+            let group = groups[title] ?? []
+            return LimitResetCredit(
+                title: title,
+                count: group.count,
+                expiresAt: group.compactMap(\.expiresAt).min().map { Date(timeIntervalSince1970: $0) },
+                description: codexDescription
+            )
+        }
+    }
 }
 
 struct UsageResetCredits: Decodable, Sendable {

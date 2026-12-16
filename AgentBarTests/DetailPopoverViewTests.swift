@@ -225,18 +225,60 @@ final class DetailPopoverViewTests: XCTestCase {
         XCTAssertNil(LimitResetRow.expiryText(for: reset, timeZone: Self.seoul))
     }
 
+    func testLimitResetRowShowsShortReasonWhenNotUsableNow() {
+        let reset = LimitResetCredit(title: "Fable 초기화", count: 1, expiresAt: nil, description: "d", note: "일시 중지됨")
+        XCTAssertEqual(LimitResetRow.titleText(for: reset), "Fable 초기화 ×1 · 일시 중지됨")
+        XCTAssertEqual(reset.helpText, "d\n현재 상태: 일시 중지됨")
+        let none = LimitResetCredit(title: "Fable 초기화", count: 0, expiresAt: nil, description: "d", note: "일시 중지됨")
+        XCTAssertEqual(LimitResetRow.titleText(for: none), "Fable 초기화 없음")
+        XCTAssertEqual(none.helpText, "d")
+    }
+
+    // MARK: Codex reset credits share the row
+
+    func testCodexCreditsBecomeResetRowsGroupedByTitle() throws {
+        let json = Data(#"{"availableCount":3,"credits":[{"id":"a","status":"available","expiresAt":1791080828,"title":null},{"id":"b","status":"available","expiresAt":1790000000,"title":null},{"id":"c","status":"used","expiresAt":1790000000,"title":null},{"id":"d","status":"available","expiresAt":null,"title":"Promo reset"},{"id":"e","status":"available","expiresAt":1700000000,"title":null}]}"#.utf8)
+        let credits = try JSONDecoder().decode(UsageResetCredits.self, from: json)
+        let rows = LimitResetCredit.codexRows(from: credits, now: Date(timeIntervalSince1970: 1_789_000_000))
+        XCTAssertEqual(rows.map(\.title), ["전체 초기화", "Promo reset"])
+        XCTAssertEqual(rows.map(\.count), [2, 1], "used and expired credits drop out")
+        XCTAssertEqual(rows.first?.expiresAt, Date(timeIntervalSince1970: 1_790_000_000), "earliest expiry")
+        XCTAssertNil(rows.last?.expiresAt)
+        XCTAssertEqual(rows.first?.helpText, LimitResetCredit.codexDescription)
+        XCTAssertEqual(LimitResetRow.titleText(for: rows[0]), "전체 초기화 ×2")
+    }
+
+    func testCodexCountWithoutDetailsAndZeroCredits() throws {
+        let countOnly = try JSONDecoder().decode(UsageResetCredits.self, from: Data(#"{"availableCount":2,"credits":null}"#.utf8))
+        let rows = LimitResetCredit.codexRows(from: countOnly, now: Date())
+        XCTAssertEqual(rows.map(\.count), [2])
+        XCTAssertNil(rows.first?.expiresAt)
+
+        let none = try JSONDecoder().decode(UsageResetCredits.self, from: Data(#"{"availableCount":0,"credits":[]}"#.utf8))
+        XCTAssertEqual(LimitResetRow.titleText(for: LimitResetCredit.codexRows(from: none, now: Date())[0]), "전체 초기화 없음")
+
+        let codex = UsageData(
+            service: .codex, fiveHourUsage: .zero, weeklyUsage: nil, lastUpdated: Date(), isAvailable: true,
+            resetCredits: countOnly
+        )
+        XCTAssertEqual(codex.limitResetRows().map(\.count), [2])
+        XCTAssertTrue(UsageData.mock(service: .claude).limitResetRows().isEmpty, "unknown resets show no row")
+    }
+
     func testDetailPopoverWithLimitResetRowsKeepsHeaderAndFooter() {
         let viewModel = UsageViewModel(providers: [])
         let fable = NamedUsageMetric(
             label: "Fable", metric: UsageMetric(used: 47, total: 100, unit: .percent, resetTime: nil)
         )
         viewModel.usageData = [
-            UsageData.mock(service: .claude).withExtraUsage([fable]).withLimitReset(
-                LimitResetCredit(title: "Fable 초기화", count: 1, expiresAt: Date().addingTimeInterval(86_400), description: "d")
-            ),
-            UsageData.mock(service: .claude).withExtraUsage([fable]).withLimitReset(
+            UsageData.mock(service: .claude).withExtraUsage([fable]).withLimitResets([
+                LimitResetCredit(title: "Fable 초기화", count: 1, expiresAt: Date().addingTimeInterval(86_400), description: "d"),
+                LimitResetCredit(title: "주간 한도 초기화", count: 2, expiresAt: nil, description: "d", note: "일시 중지됨"),
+                LimitResetCredit(title: "5시간 초기화", count: 0, expiresAt: nil, description: "d"),
+            ]),
+            UsageData.mock(service: .claude).withExtraUsage([fable]).withLimitResets([
                 LimitResetCredit(title: "Fable 초기화", count: 0, expiresAt: nil, description: "d")
-            ),
+            ]),
             UsageData.mock(service: .codex),
         ]
 

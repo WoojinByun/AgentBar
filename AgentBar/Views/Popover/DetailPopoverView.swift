@@ -217,26 +217,9 @@ struct ServiceDetailRow: View {
             ForEach(data.extraUsage) { extra in
                 MetricRow(label: extra.label, metric: extra.metric, showsExactResetTime: true)
             }
-            if let limitReset = data.limitReset {
-                LimitResetRow(reset: limitReset)
-            }
-            if let credits = data.resetCredits {
-                Text("Resets available: \(credits.availableCount)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ForEach(credits.credits?.filter { $0.status == "available" } ?? []) { credit in
-                    HStack {
-                        Text(credit.title ?? "Full reset")
-                        Spacer()
-                        if let expiresAt = credit.expiresAt {
-                            Text("Expires \(MetricRow.resetTimestampText(for: Date(timeIntervalSince1970: expiresAt)))")
-                        } else {
-                            Text("Expiry unavailable")
-                        }
-                    }
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                }
+            // Claude limit resets and Codex reset credits share one row style.
+            ForEach(data.limitResetRows()) { reset in
+                LimitResetRow(reset: reset)
             }
             if let message = data.statusMessage {
                 Text(message)
@@ -253,8 +236,8 @@ struct ServiceDetailRow: View {
     }
 }
 
-/// Claude limit reset ("Fable 초기화 ×1 · ~03/09(화) 16:59"); muted "… 없음" when the
-/// account has none. Hovering shows what the reset does.
+/// One kind of limit reset ("Fable 초기화 ×1 · ~03/09(화) 16:59"); muted "… 없음" when the
+/// account has none. Hovering shows what the reset does and why it can't be used now.
 struct LimitResetRow: View {
     let reset: LimitResetCredit
 
@@ -263,7 +246,8 @@ struct LimitResetRow: View {
             Image(systemName: "arrow.counterclockwise.circle")
                 .font(.system(size: 9))
             Text(Self.titleText(for: reset))
-            Spacer()
+                .lineLimit(1)
+            Spacer(minLength: 4)
             if let expiry = Self.expiryText(for: reset) {
                 Text(expiry)
             }
@@ -271,11 +255,15 @@ struct LimitResetRow: View {
         .font(.caption2.monospacedDigit())
         .foregroundStyle(reset.isAvailable ? .secondary : .tertiary)
         .contentShape(Rectangle())
-        .help(reset.description)
+        .help(reset.helpText)
     }
 
+    /// "Fable 초기화 ×1", with a short reason when it can't be used now ("· 일시 중지됨").
     static func titleText(for reset: LimitResetCredit) -> String {
-        reset.isAvailable ? "\(reset.title) ×\(reset.count)" : "\(reset.title) 없음"
+        guard reset.isAvailable else { return "\(reset.title) 없음" }
+        let title = "\(reset.title) ×\(reset.count)"
+        guard let note = reset.note, !note.isEmpty else { return title }
+        return "\(title) · \(note)"
     }
 
     static func expiryText(for reset: LimitResetCredit, timeZone: TimeZone = .current) -> String? {

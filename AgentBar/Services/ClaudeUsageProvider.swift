@@ -126,11 +126,64 @@ struct ClaudeUsageLimit: Decodable, Sendable {
 /// A request whose client is not Claude Code gets `eligible: false, ineligible_reason: "surface"`
 /// with no grants, which says nothing about what the account holds.
 struct ClaudeLimitResetStatus: Decodable, Equatable, Sendable {
+    /// One grant of resets. `clears` names the limits a reset refills: "five_hour",
+    /// "seven_day", or a scoped weekly limit ("seven_day_overage_included" is the
+    /// overage-included model's allowance, i.e. Fable; "seven_day_opus", "seven_day_sonnet").
+    /// `unavailable_reason` is "unavailable" once used up, or "needs_limit", "cannot_clear",
+    /// "blocked_five_hour", "blocked_seven_day", "blocked_opus", "blocked_sonnet",
+    /// "blocked_other" while it can't be used. Each field decodes on its own so a new
+    /// shape of one field never drops the grant.
     struct Grant: Codable, Equatable, Sendable {
         let id: String?
         let label: String?
         let resets_left: Int?
         let ends_at: String?
+        let clears: [String]?
+        let type: String?
+        let gives_back_weekly: Bool?
+        let use_requires_limit: Bool?
+        let usable_now: Bool?
+        let unavailable_reason: String?
+        let paused: Bool?
+
+        init(
+            id: String?, label: String?, resets_left: Int?, ends_at: String?,
+            clears: [String]? = nil, type: String? = nil, gives_back_weekly: Bool? = nil,
+            use_requires_limit: Bool? = nil, usable_now: Bool? = nil,
+            unavailable_reason: String? = nil, paused: Bool? = nil
+        ) {
+            self.id = id
+            self.label = label
+            self.resets_left = resets_left
+            self.ends_at = ends_at
+            self.clears = clears
+            self.type = type
+            self.gives_back_weekly = gives_back_weekly
+            self.use_requires_limit = use_requires_limit
+            self.usable_now = usable_now
+            self.unavailable_reason = unavailable_reason
+            self.paused = paused
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id, label, resets_left, ends_at, clears, type, gives_back_weekly
+            case use_requires_limit, usable_now, unavailable_reason, paused
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try? c.decodeIfPresent(String.self, forKey: .id)
+            label = try? c.decodeIfPresent(String.self, forKey: .label)
+            resets_left = try? c.decodeIfPresent(Int.self, forKey: .resets_left)
+            ends_at = try? c.decodeIfPresent(String.self, forKey: .ends_at)
+            clears = try? c.decodeIfPresent([String].self, forKey: .clears)
+            type = try? c.decodeIfPresent(String.self, forKey: .type)
+            gives_back_weekly = try? c.decodeIfPresent(Bool.self, forKey: .gives_back_weekly)
+            use_requires_limit = try? c.decodeIfPresent(Bool.self, forKey: .use_requires_limit)
+            usable_now = try? c.decodeIfPresent(Bool.self, forKey: .usable_now)
+            unavailable_reason = try? c.decodeIfPresent(String.self, forKey: .unavailable_reason)
+            paused = try? c.decodeIfPresent(Bool.self, forKey: .paused)
+        }
     }
 
     let eligible: Bool?
@@ -170,6 +223,75 @@ private struct LossyLimit: Decodable {
 
     init(from decoder: Decoder) throws {
         value = try? ClaudeUsageLimit(from: decoder)
+    }
+}
+
+/// What a grant's resets refill, which names its row. Grants of the same kind share a row.
+struct ClaudeLimitResetKind: Hashable, Sendable {
+    /// Display name of the model whose weekly allowance the reset refills ("Fable").
+    let modelName: String?
+    let clears: Set<String>
+    let givesBackWeekly: Bool
+    let requiresLimit: Bool
+
+    /// Scoped weekly limits a grant can clear, with the model they belong to; nil means
+    /// the account's scoped limit label (the overage-included model, Fable).
+    private static let scopedClears: [String: String?] = [
+        "seven_day_overage_included": nil,
+        "seven_day_opus": "Opus",
+        "seven_day_sonnet": "Sonnet",
+    ]
+
+    init(grant: ClaudeLimitResetStatus.Grant, modelNames: [String]) {
+        let clears = Set(grant.clears ?? [])
+        self.clears = clears
+        givesBackWeekly = grant.gives_back_weekly ?? false
+        requiresLimit = grant.use_requires_limit ?? false
+
+        let mentioned = (modelNames + ["Fable", "Opus", "Sonnet"]).first { name in
+            !name.isEmpty && [grant.id, grant.label].contains {
+                $0?.range(of: name, options: .caseInsensitive) != nil
+            }
+        }
+        if let scoped = clears.sorted().compactMap({ Self.scopedClears[$0] }).first {
+            modelName = scoped ?? mentioned ?? modelNames.first ?? "Fable"
+        } else if grant.clears == nil {
+            // Cached before `clears` was kept: only the id/label can name the model.
+            modelName = mentioned
+        } else {
+            modelName = nil
+        }
+    }
+
+    var title: String {
+        if let modelName { return "\(modelName) 초기화" }
+        if clears.contains("seven_day") { return "주간 한도 초기화" }
+        if clears == ["five_hour"] { return "5시간 초기화" }
+        return "한도 초기화"
+    }
+
+    var description: String {
+        // A grant cached without `clears` was the 5h + model reset of v0.8.
+        let effective = clears.isEmpty && modelName != nil ? ["five_hour"] : clears
+        let gives = givesBackWeekly || (clears.isEmpty && modelName != nil)
+        var text = ClaudeUsageProvider.limitResetDescription(
+            clears: effective, modelName: modelName, givesBackWeekly: gives
+        )
+        if requiresLimit { text += " 한도에 도달했을 때만 사용할 수 있습니다." }
+        return text
+    }
+}
+
+/// Picks 와/과 and 을/를 by whether the preceding word ends in a final consonant.
+enum KoreanParticle {
+    static func and(after word: String) -> String { hasFinalConsonant(word) ? "과" : "와" }
+    static func object(after word: String) -> String { hasFinalConsonant(word) ? "을" : "를" }
+
+    private static func hasFinalConsonant(_ word: String) -> Bool {
+        guard let scalar = word.unicodeScalars.last else { return false }
+        let value = scalar.value
+        guard (0xAC00...0xD7A3).contains(value) else { return false }
+        return (value - 0xAC00) % 28 != 0
     }
 }
 
@@ -363,7 +485,7 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
         let usage = try await fetchLimits()
         // A login that is missing shows no limit rows, so no reset line either.
         guard usage.showsFiveHourUsage else { return usage }
-        return usage.withLimitReset(cachedLimitReset(now: now()))
+        return usage.withLimitResets(cachedLimitResets(now: now()))
     }
 
     private func fetchLimits() async throws -> UsageData {
@@ -500,14 +622,6 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
 
     // MARK: - Limit resets ("Fable 초기화")
 
-    /// Tooltip text, worded as in the Claude app's usage settings.
-    static func limitResetDescription(modelName: String?) -> String {
-        guard let modelName else {
-            return "5시간 한도를 다시 채웁니다. 주간 사용량 전체가 초기화되지는 않습니다."
-        }
-        return "5시간 한도와 \(modelName) 허용량을 다시 채우고, 주간 한도에서 차감된 \(modelName) 사용분을 되돌려 드립니다. 주간 사용량 전체가 초기화되지는 않습니다."
-    }
-
     /// Keeps the grants of a response that describes the account. A response without
     /// the block, or one withheld for the client surface, leaves the last known grants.
     private func saveLimitResets(_ status: ClaudeLimitResetStatus?) {
@@ -518,40 +632,101 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
 
     /// The account's resets from the last response that reported them; nil when none
     /// ever did. Grants past their `ends_at` no longer count.
-    private func cachedLimitReset(now: Date) -> LimitResetCredit? {
+    private func cachedLimitResets(now: Date) -> [LimitResetCredit]? {
         guard let data = defaults.data(forKey: cacheKey("limitResetGrants")),
               let grants = try? JSONDecoder().decode([ClaudeLimitResetStatus.Grant].self, from: data) else {
             return nil
         }
-        return Self.limitReset(from: grants, modelNames: storedScopedLabels(), now: now)
+        return Self.limitResets(from: grants, modelNames: storedScopedLabels(), now: now)
     }
 
-    /// Sums `resets_left` over unexpired grants. The title names the model a grant is for
-    /// ("Fable 초기화") when its id or label mentions one of the account's scoped limits.
-    static func limitReset(
+    /// One row per kind of reset, titled and described from what its grants refill
+    /// (`clears`), the way Claude Code's `/limit-reset` names them ("Fable reset",
+    /// "5-hour reset", "Weekly limits reset", "Limits reset"). Grants past `ends_at`
+    /// drop out; a kind whose unexpired grants are all used up reads "… 없음", and an
+    /// account with no unexpired grant at all gets a single "한도 초기화 없음".
+    static func limitResets(
         from grants: [ClaudeLimitResetStatus.Grant],
         modelNames: [String],
         now: Date
-    ) -> LimitResetCredit {
-        let live = grants.compactMap { grant -> (count: Int, endsAt: Date?)? in
-            let count = grant.resets_left ?? 0
-            let endsAt = grant.ends_at.flatMap { DateUtils.parseISO8601($0) }
-            guard count > 0 else { return nil }
-            if let endsAt, endsAt <= now { return nil }
-            return (count, endsAt)
+    ) -> [LimitResetCredit] {
+        let unexpired = grants.filter { grant in
+            guard let endsAt = grant.ends_at.flatMap({ DateUtils.parseISO8601($0) }) else { return true }
+            return endsAt > now
         }
-        let candidates = (modelNames + ["Fable"]).filter { !$0.isEmpty }
-        let modelName = candidates.first { name in
-            grants.contains { grant in
-                [grant.id, grant.label].contains { $0?.range(of: name, options: .caseInsensitive) != nil }
+        guard !unexpired.isEmpty else {
+            return [LimitResetCredit(
+                title: "한도 초기화", count: 0, expiresAt: nil,
+                description: limitResetDescription(clears: [], modelName: nil, givesBackWeekly: false)
+            )]
+        }
+
+        var order: [ClaudeLimitResetKind] = []
+        var groups: [ClaudeLimitResetKind: [ClaudeLimitResetStatus.Grant]] = [:]
+        for grant in unexpired {
+            let kind = ClaudeLimitResetKind(grant: grant, modelNames: modelNames)
+            if groups[kind] == nil { order.append(kind) }
+            groups[kind, default: []].append(grant)
+        }
+
+        return order.map { kind in
+            let group = groups[kind] ?? []
+            let left = group.filter { ($0.resets_left ?? 0) > 0 }
+            return LimitResetCredit(
+                title: kind.title,
+                count: left.reduce(0) { $0 + ($1.resets_left ?? 0) },
+                expiresAt: left.compactMap { $0.ends_at.flatMap(DateUtils.parseISO8601) }.min(),
+                description: kind.description,
+                note: unusableNote(for: left)
+            )
+        }
+    }
+
+    /// Short reason none of the grants with resets left can be used right now, worded
+    /// after Claude Code's `/limit-reset` messages; nil when one can be or nothing says.
+    static func unusableNote(for grants: [ClaudeLimitResetStatus.Grant]) -> String? {
+        guard !grants.isEmpty, !grants.contains(where: { $0.usable_now == true }) else { return nil }
+        if grants.contains(where: { $0.paused == true }) { return "일시 중지됨" }
+        guard grants.contains(where: { $0.usable_now == false }) else { return nil }
+        switch grants.lazy.compactMap(\.unavailable_reason).first {
+        case "needs_limit": return "한도 도달 시 사용 가능"
+        case "cannot_clear": return "도달한 한도는 못 채움"
+        case "blocked_five_hour": return "5시간 한도 도달로 사용 불가"
+        case "blocked_seven_day": return "주간 한도 도달로 사용 불가"
+        case "blocked_opus": return "Opus 주간 한도 도달로 사용 불가"
+        case "blocked_sonnet": return "Sonnet 주간 한도 도달로 사용 불가"
+        case "blocked_other": return "다른 한도 도달로 사용 불가"
+        default: return "지금은 사용 불가"
+        }
+    }
+
+    /// Tooltip text, worded as in the Claude app's usage settings: "5시간 한도와 Fable
+    /// 허용량을 다시 채우고, 주간 한도에서 차감된 Fable 사용분을 되돌려 드립니다. 주간 사용량
+    /// 전체가 초기화되지는 않습니다." Other kinds follow the same pattern from `clears`.
+    static func limitResetDescription(clears: Set<String>, modelName: String?, givesBackWeekly: Bool) -> String {
+        var parts: [String] = []
+        if clears.contains("five_hour") { parts.append("5시간 한도") }
+        if clears.contains("seven_day") { parts.append("주간 한도") }
+        if let modelName { parts.append("\(modelName) 허용량") }
+        let refills: String
+        if parts.isEmpty {
+            refills = "사용 한도"
+        } else {
+            refills = parts.dropFirst().reduce(parts[0]) { joined, part in
+                joined + KoreanParticle.and(after: joined) + " " + part
             }
         }
-        return LimitResetCredit(
-            title: "\(modelName ?? "한도") 초기화",
-            count: live.reduce(0) { $0 + $1.count },
-            expiresAt: live.compactMap(\.endsAt).min(),
-            description: limitResetDescription(modelName: modelName)
-        )
+        let object = refills + KoreanParticle.object(after: refills)
+        var text: String
+        if givesBackWeekly, let modelName, !clears.contains("seven_day") {
+            text = "\(object) 다시 채우고, 주간 한도에서 차감된 \(modelName) 사용분을 되돌려 드립니다."
+        } else {
+            text = "\(object) 다시 채웁니다."
+        }
+        if !clears.contains("seven_day") {
+            text += " 주간 사용량 전체가 초기화되지는 않습니다."
+        }
+        return text
     }
 
     // MARK: - Model-scoped weekly limits
