@@ -24,6 +24,8 @@
     <true/>
     <key>SUFeedURL</key>
     <string>$(AGENTBAR_UPDATE_FEED_URL)</string>
+    <key>SUScheduledImpatientCheckInterval</key>
+    <integer>86400</integer>
     <key>SUPublicEDKey</key>
     <string>+Tgjufs42rmPdzUxPPErCfk3iJxa0+QtzgZoxAIiNOg=</string>
 </dict>

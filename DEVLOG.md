@@ -2,6 +2,18 @@
 
 > 개발 기록 1–69는 [DEVLOG-archive.md](DEVLOG-archive.md)에 보관되어 있습니다.
 
+## 개발 기록 114: 팝업 하단에 업데이트 버튼 추가, 조용히 받아 둔 업데이트가 드러나지 않던 문제 수정
+
+- **증상**: v0.9(빌드 215)가 12/16 06:43 UTC에 나왔는데 12/21까지 설치본이 v0.8(214)에 머물렀고, 메뉴 막대 점이나 `Update Available` 버튼도 보이지 않았습니다. `SULastCheckTime`은 12/17 03:34 UTC 이후 갱신되지 않았습니다.
+- **원인(통합 로그·프로세스로 확인)**: 사용자가 Sparkle 창에서 자동 다운로드·설치를 켜 둬서 `SUAutomaticallyUpdate = 1`이었습니다. 12/17 12:34:16 KST(앱 실행 24시간 뒤)의 예약 확인은 `SPUAutomaticUpdateDriver`로 돌아 v0.9를 조용히 받고 설치 도구를 띄웠습니다. 로그에 `Autoupdate`(pid 70261)가 `~/Library/Caches/com.agentbar.app.sparkle/org.sparkle-project.Sparkle/Installation/bkROGTA3b/…9.zip`을 풀고 `OK: EdDSA signature is correct for update`를 남겼고, 12:34:18에 앱 쪽 연결을 끊었습니다. 이 `Autoupdate` 프로세스는 12/21에도 살아서 앱 종료(설치 시점)를 기다리고 있습니다(캐시 폴더는 `com.agentbar.app`이 아니라 `com.agentbar.app.sparkle`). Sparkle 2.10.0 소스에서 자동 드라이버는 업데이트 대리자의 `updater:willInstallUpdateOnQuit:immediateInstallationBlock:`이 없으면 바로 세션을 끝내고 사용자 드라이버를 전혀 부르지 않습니다. 그래서 gentle reminder 경로(`standardUserDriverWillHandleShowingUpdate`)가 실행되지 않아 점과 버튼이 나오지 않았습니다. 또 `SPUUpdater`는 설치 대기 중인 업데이트가 있으면 다음 확인 간격을 `MAX(1일, SUScheduledImpatientCheckInterval 기본 1주)`로 잡아 다음 확인이 12/24로 밀렸습니다. 메뉴 막대 앱은 거의 종료되지 않으므로 "종료할 때 설치"가 일어나지 않았습니다.
+- **수정**: `UpdaterService`가 `SPUUpdaterDelegate`도 맡아 `updater(_:willInstallUpdateOnQuit:immediateInstallationBlock:)`에서 받아 둔 업데이트를 `.readyToInstall(version:)`로 기록합니다(메뉴 막대 점 + 버튼). `false`를 돌려줘 Sparkle 예약 확인은 계속 돌게 둡니다(`true`면 문서대로 이후 확인 주기가 멈춥니다). `Info.plist`에 `SUScheduledImpatientCheckInterval = 86400`을 넣어 받아 둔 업데이트가 있어도 하루마다 다시 확인하고, 그때 Sparkle이 설치 대기 업데이트를 다시 보여 주면(gentle reminder, `state.stage == .installing`) 같은 상태로 표시합니다. 사용자가 고른 `SUAutomaticallyUpdate`는 그대로 따릅니다.
+- **팝업 하단 버튼**: `Last updated`/버전 왼쪽 열과 `Quit` 사이에 Quit과 같은 plain 스타일 버튼을 넣었습니다. 상태(`UpdateAvailability`)에 따라 `Check for Updates` → `Update to <버전>` → `Install & Relaunch`로 바뀌고, 업데이트가 있으면 강조색입니다. 누르면 팝업을 닫고 Sparkle의 사용자 확인(`checkForUpdates`)을 실행합니다. 이 확인은 건너뛴 버전도 보여 주고, 설치 대기 중인 업데이트는 설치 도구를 이어받아 `Install and Relaunch` 창을 띄웁니다. Sparkle이 확인 중이거나(`canCheckForUpdates == false`) 피드가 없는 Debug 빌드에서는 비활성화됩니다. 버튼과 Quit은 `fixedSize`, 왼쪽 열은 낮은 우선순위라 오류 문구가 길어도 하단이 잘리지 않습니다.
+- **다른 변경사항**: `UpdaterService.availability`(`none`/`available(version:)`/`readyToInstall(version:)`), `isUpdatePending`은 여기서 파생됩니다. `handleScheduledUpdateNotShown(version:readyToInstall:)`, `handleUpdateStagedForInstallOnQuit(version:)`, `UpdateAvailability.footerButtonTitle`/`footerButtonHelp`, `DetailPopoverView.isUpdateButtonEnabled(hasFeed:canCheckForUpdates:)`. 설정의 버튼 문구도 같은 상태를 따릅니다(`SettingsView.updateButtonTitle(for:)`). README 업데이트 절을 갱신했습니다.
+- **버전**: `MARKETING_VERSION` 0.10. Sparkle은 `CFBundleVersion`(main 커밋 수)로 비교하므로 빌드 번호가 215보다 커야 합니다.
+- 추가한 테스트: `testScheduledUpdateNotShownRecordsVersion`, `testSilentlyStagedUpdateIsSurfacedAsReadyToInstall`, `testResumedStagedUpdateFromSchedulerIsReadyToInstall`, `testStagedStateIsNotDowngradedByLaterAvailableNotice`, `testAttendingClearsStagedUpdate`, `testFooterButtonTitles`, `testFooterButtonEnabledOnlyWithFeedAndIdleSparkle`, `testStagedUpdateCheckGoesThroughUserInitiatedCheck`, `testInfoPlistShortensImpatientCheckIntervalToOneDay`.
+- 화면 확인: 실행 중인 앱은 재실행하지 않았습니다(설치본 v0.8에 받아 둔 v0.9가 대기 중이라 종료하면 설치가 진행됨). 빌드·테스트는 별도 derived data에서 했습니다.
+- 기본 플랜 테스트 407개 중 406개 통과, 1개 건너뜀(`-testPlan AgentBar`)
+
 ## 개발 기록 113: Claude 초기화권을 종류별로 나눠 표시하고 Codex 초기화권과 한 형식으로 통일
 
 - **핵심 변경사항**: 개발 기록 112는 모든 grant의 `resets_left`를 합쳐 한 줄로 보여 주고, 제목은 아무 grant에나 들어 있는 모델 이름(없으면 "Fable")을, 툴팁은 Fable 전용 문구를 썼습니다. 그래서 Fable이 아닌 초기화권이 생기면 "Fable 초기화"로 잘못 세고 설명·만료일도 틀렸습니다. 이제 grant마다 무엇을 다시 채우는지(`clears[]`)로 종류를 정하고 종류마다 한 줄(`제목 ×N · ~가장 이른 만료`)을 보여 줍니다. 같은 종류의 grant(예: Fable 출시 기념 3개)는 한 줄로 합칩니다.

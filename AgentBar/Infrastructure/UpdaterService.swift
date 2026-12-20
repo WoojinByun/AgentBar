@@ -14,12 +14,59 @@ protocol UpdaterDriving: AnyObject {
     func checkForUpdates()
 }
 
+/// What the popover and menu bar show about a new version.
+enum UpdateAvailability: Equatable, Sendable {
+    /// Nothing known. The footer offers a plain "Check for Updates".
+    case none
+    /// A scheduled check found a newer version that Sparkle did not show right away.
+    case available(version: String?)
+    /// The update is downloaded and staged; Sparkle installs it when the app quits.
+    /// A menu bar app rarely quits, so the footer offers to install and relaunch now.
+    case readyToInstall(version: String?)
+
+    var isPending: Bool { self != .none }
+
+    /// Footer button title for this state.
+    var footerButtonTitle: String {
+        switch self {
+        case .none:
+            return "Check for Updates"
+        case .available(let version):
+            if let version, !version.isEmpty { return "Update to \(version)" }
+            return "Update Available"
+        case .readyToInstall:
+            return "Install & Relaunch"
+        }
+    }
+
+    /// Footer button tooltip for this state.
+    var footerButtonHelp: String {
+        switch self {
+        case .none:
+            return "Check for a new version of AgentBar now"
+        case .available(let version):
+            return "\(Self.productName(version)) is available. Show the update"
+        case .readyToInstall(let version):
+            return "\(Self.productName(version)) is downloaded. Install it and relaunch now"
+        }
+    }
+
+    private static func productName(_ version: String?) -> String {
+        guard let version, !version.isEmpty else { return "A new version of AgentBar" }
+        return "AgentBar \(version)"
+    }
+}
+
 /// Sparkle auto-update (mirrors Paster's `UpdaterService`).
 ///
 /// - Scheduled checks run in the background; when an update is found Sparkle shows its standard
 ///   prompt (Install / Remind Me Later / Skip This Version) if the app is in focus, otherwise the
 ///   menu bar shows a dot and the popover shows an "Update Available" button (gentle reminders).
 /// - "Check for Updates…" is always available in Settings, even after "Skip This Version".
+/// - With "Automatically download and install updates" on, Sparkle downloads and stages the update
+///   silently and installs it only when the app quits. A menu bar app almost never quits, so the
+///   staged update is surfaced too (dot + "Install & Relaunch"), and `SUScheduledImpatientCheckInterval`
+///   (1 day, Info.plist) keeps the scheduler re-surfacing it daily instead of weekly.
 /// - Builds without `SUFeedURL` (Debug builds) never start Sparkle.
 @MainActor
 final class UpdaterService: NSObject, ObservableObject {
@@ -30,7 +77,7 @@ final class UpdaterService: NSObject, ObservableObject {
     static let shared: UpdaterService = {
         let service = UpdaterService(hasFeed: hasFeed(in: Bundle.main.infoDictionary))
         if service.hasFeed {
-            service.attach(SparkleUpdaterDriver(userDriverDelegate: service))
+            service.attach(SparkleUpdaterDriver(delegate: service))
         }
         return service
     }()
@@ -38,7 +85,11 @@ final class UpdaterService: NSObject, ObservableObject {
     /// Whether this build has an update feed. Debug builds do not, so they never update themselves.
     let hasFeed: Bool
     @Published private(set) var canCheckForUpdates = false
-    /// A scheduled check found an update that Sparkle did not show right away.
+    /// What is known about a newer version. Drives the footer button and header button.
+    @Published private(set) var availability: UpdateAvailability = .none {
+        didSet { isUpdatePending = availability.isPending }
+    }
+    /// A newer version is available or staged and the user has not attended to it yet (menu bar dot).
     @Published private(set) var isUpdatePending = false
     @Published private(set) var automaticallyChecksForUpdates = false
 
@@ -93,12 +144,25 @@ final class UpdaterService: NSObject, ObservableObject {
         driver.checkForUpdates()
     }
 
-    func handleScheduledUpdateNotShown() {
-        isUpdatePending = true
+    /// A scheduled check found an update and Sparkle left showing it to us (gentle reminder).
+    /// `readyToInstall` is true when Sparkle resumed an update that is already staged for installation.
+    func handleScheduledUpdateNotShown(version: String? = nil, readyToInstall: Bool = false) {
+        if readyToInstall {
+            availability = .readyToInstall(version: version)
+        } else if case .readyToInstall = availability {
+            // Keep the stronger state: the staged update is still waiting.
+        } else {
+            availability = .available(version: version)
+        }
+    }
+
+    /// Sparkle downloaded and staged an update silently (automatic install) and will install it on quit.
+    func handleUpdateStagedForInstallOnQuit(version: String?) {
+        availability = .readyToInstall(version: version)
     }
 
     func handleUpdateAttended() {
-        isUpdatePending = false
+        availability = .none
     }
 }
 
@@ -122,7 +186,11 @@ extension UpdaterService: SPUStandardUserDriverDelegate {
         state: SPUUserUpdateState
     ) {
         guard !state.userInitiated, !handleShowingUpdate else { return }
-        MainActor.assumeIsolated { handleScheduledUpdateNotShown() }
+        let version = update.displayVersionString
+        let readyToInstall = state.stage == .installing
+        MainActor.assumeIsolated {
+            handleScheduledUpdateNotShown(version: version, readyToInstall: readyToInstall)
+        }
     }
 
     nonisolated func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
@@ -134,6 +202,24 @@ extension UpdaterService: SPUStandardUserDriverDelegate {
     }
 }
 
+// MARK: - Silent automatic updates
+
+extension UpdaterService: SPUUpdaterDelegate {
+    /// Called after Sparkle silently downloaded and staged an update (`SUAutomaticallyUpdate`).
+    /// Without this the update waits invisibly for the app to quit, which a menu bar app rarely does.
+    /// Returning `false` keeps Sparkle's scheduler running; the footer's "Install & Relaunch" runs a
+    /// user-initiated check, which resumes the staged installation and offers "Install and Relaunch".
+    nonisolated func updater(
+        _ updater: SPUUpdater,
+        willInstallUpdateOnQuit item: SUAppcastItem,
+        immediateInstallationBlock immediateInstallHandler: @escaping () -> Void
+    ) -> Bool {
+        let version = item.displayVersionString
+        MainActor.assumeIsolated { handleUpdateStagedForInstallOnQuit(version: version) }
+        return false
+    }
+}
+
 // MARK: - Sparkle driver
 
 @MainActor
@@ -142,11 +228,11 @@ private final class SparkleUpdaterDriver: UpdaterDriving {
     private var canCheckObservation: NSKeyValueObservation?
     var onCanCheckForUpdatesChange: ((Bool) -> Void)?
 
-    init(userDriverDelegate: SPUStandardUserDriverDelegate) {
+    init(delegate: SPUUpdaterDelegate & SPUStandardUserDriverDelegate) {
         controller = SPUStandardUpdaterController(
             startingUpdater: true,
-            updaterDelegate: nil,
-            userDriverDelegate: userDriverDelegate
+            updaterDelegate: delegate,
+            userDriverDelegate: delegate
         )
         canCheckObservation = controller.updater.observe(\.canCheckForUpdates, options: [.new]) { [weak self] _, change in
             let canCheck = change.newValue ?? false

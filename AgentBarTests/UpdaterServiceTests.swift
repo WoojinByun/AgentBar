@@ -159,4 +159,86 @@ final class UpdaterServiceTests: XCTestCase {
         service.handleUpdateAttended()
         XCTAssertFalse(service.isUpdatePending)
     }
+
+    // MARK: Availability (footer button)
+
+    func testScheduledUpdateNotShownRecordsVersion() {
+        let service = UpdaterService(hasFeed: true, defaults: defaults)
+        XCTAssertEqual(service.availability, .none)
+
+        service.handleScheduledUpdateNotShown(version: "0.10")
+        XCTAssertEqual(service.availability, .available(version: "0.10"))
+        XCTAssertTrue(service.isUpdatePending)
+    }
+
+    func testSilentlyStagedUpdateIsSurfacedAsReadyToInstall() {
+        // SUAutomaticallyUpdate: Sparkle downloads and stages the update and only installs on quit.
+        let service = UpdaterService(hasFeed: true, defaults: defaults)
+
+        service.handleUpdateStagedForInstallOnQuit(version: "0.10")
+        XCTAssertEqual(service.availability, .readyToInstall(version: "0.10"))
+        XCTAssertTrue(service.isUpdatePending, "Menu bar dot must show for a staged update")
+    }
+
+    func testResumedStagedUpdateFromSchedulerIsReadyToInstall() {
+        let service = UpdaterService(hasFeed: true, defaults: defaults)
+
+        service.handleScheduledUpdateNotShown(version: "0.10", readyToInstall: true)
+        XCTAssertEqual(service.availability, .readyToInstall(version: "0.10"))
+    }
+
+    func testStagedStateIsNotDowngradedByLaterAvailableNotice() {
+        let service = UpdaterService(hasFeed: true, defaults: defaults)
+        service.handleUpdateStagedForInstallOnQuit(version: "0.10")
+
+        service.handleScheduledUpdateNotShown(version: "0.10")
+        XCTAssertEqual(service.availability, .readyToInstall(version: "0.10"))
+    }
+
+    func testAttendingClearsStagedUpdate() {
+        let service = UpdaterService(hasFeed: true, defaults: defaults)
+        service.handleUpdateStagedForInstallOnQuit(version: "0.10")
+
+        service.handleUpdateAttended()
+        XCTAssertEqual(service.availability, .none)
+        XCTAssertFalse(service.isUpdatePending)
+    }
+
+    func testFooterButtonTitles() {
+        XCTAssertEqual(UpdateAvailability.none.footerButtonTitle, "Check for Updates")
+        XCTAssertEqual(UpdateAvailability.available(version: "0.10").footerButtonTitle, "Update to 0.10")
+        XCTAssertEqual(UpdateAvailability.available(version: nil).footerButtonTitle, "Update Available")
+        XCTAssertEqual(UpdateAvailability.available(version: "").footerButtonTitle, "Update Available")
+        XCTAssertEqual(UpdateAvailability.readyToInstall(version: "0.10").footerButtonTitle, "Install & Relaunch")
+        XCTAssertEqual(
+            UpdateAvailability.readyToInstall(version: "0.10").footerButtonHelp,
+            "AgentBar 0.10 is downloaded. Install it and relaunch now"
+        )
+        XCTAssertEqual(
+            UpdateAvailability.available(version: nil).footerButtonHelp,
+            "A new version of AgentBar is available. Show the update"
+        )
+    }
+
+    func testFooterButtonEnabledOnlyWithFeedAndIdleSparkle() {
+        XCTAssertTrue(DetailPopoverView.isUpdateButtonEnabled(hasFeed: true, canCheckForUpdates: true))
+        XCTAssertFalse(DetailPopoverView.isUpdateButtonEnabled(hasFeed: true, canCheckForUpdates: false))
+        XCTAssertFalse(DetailPopoverView.isUpdateButtonEnabled(hasFeed: false, canCheckForUpdates: true))
+    }
+
+    func testStagedUpdateCheckGoesThroughUserInitiatedCheck() {
+        let service = UpdaterService(hasFeed: true, defaults: defaults)
+        let driver = FakeUpdaterDriver()
+        service.attach(driver)
+        service.handleUpdateStagedForInstallOnQuit(version: "0.10")
+
+        service.checkForUpdates()
+        XCTAssertEqual(driver.checkCount, 1)
+    }
+
+    func testInfoPlistShortensImpatientCheckIntervalToOneDay() throws {
+        // Keeps Sparkle re-surfacing a silently staged update daily instead of weekly.
+        let value = Bundle(for: UpdaterService.self).object(forInfoDictionaryKey: "SUScheduledImpatientCheckInterval")
+        XCTAssertEqual((value as? NSNumber)?.doubleValue, 86400)
+    }
 }

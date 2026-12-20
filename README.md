@@ -55,7 +55,9 @@
 
 GitHub Releases에서 받은 릴리스 빌드는 Sparkle이 주기적으로(기본 하루 한 번) 새 버전을 확인합니다. 새 버전이 있으면 Sparkle 창에서 `Install Update`(설치), `Remind Me Later`(나중에), `Skip This Version`(이 버전 건너뛰기) 중 하나를 고를 수 있습니다. 앱이 막 실행돼 초점이 있을 때가 아니면 창을 바로 띄우지 않고, 메뉴 막대 사용량 막대 오른쪽 위에 작은 점을 표시하고 상세 팝업 헤더에 `Update Available` 버튼을 보여 줍니다.
 
-- 나중에 업데이트하기: 설정 → Usage 탭 → `Updates`의 `Check for Updates…`(업데이트가 대기 중이면 `Install Update…`)를 누르면 언제든 다시 확인할 수 있습니다. 직접 확인할 때는 Sparkle이 `Skip This Version`으로 건너뛴 버전도 다시 보여 줍니다(건너뛰기는 자동 확인에만 적용).
+- 바로 업데이트하기: 상세 팝업 하단의 `Last updated` 오른쪽, `Quit` 옆 버튼으로 언제든 확인할 수 있습니다. 평소에는 `Check for Updates`, 새 버전이 확인되면 `Update to <버전>`, 이미 받아 둔 업데이트가 있으면 `Install & Relaunch`로 바뀌고, 누르면 Sparkle 창이 열립니다. Sparkle이 확인 중이거나 피드가 없는 개발 빌드에서는 비활성화됩니다.
+- 자동 다운로드·설치: Sparkle 창에서 "자동으로 다운로드하고 설치"를 켜면(`SUAutomaticallyUpdate`) Sparkle이 업데이트를 조용히 받아 두고 앱이 종료될 때 설치합니다. 메뉴 막대 앱은 거의 종료되지 않으므로 받아 둔 업데이트도 메뉴 막대 점과 `Install & Relaunch` 버튼으로 알려 줍니다. 받아 둔 업데이트가 있으면 Sparkle은 다음 확인 간격을 1일로 둡니다(`SUScheduledImpatientCheckInterval`, 기본값은 1주).
+- 나중에 업데이트하기: 설정 → Usage 탭 → `Updates`의 `Check for Updates…`(업데이트가 대기 중이면 `Install Update…`, 받아 둔 업데이트가 있으면 `Install & Relaunch…`)를 누르면 언제든 다시 확인할 수 있습니다. 직접 확인할 때는 Sparkle이 `Skip This Version`으로 건너뛴 버전도 다시 보여 줍니다(건너뛰기는 자동 확인에만 적용).
 - `Automatically check for updates`로 자동 확인을 끄거나 켤 수 있습니다. 처음 실행할 때는 켜져 있습니다.
 - 소스에서 직접 빌드한 Debug 빌드에는 업데이트 피드가 없어 업데이트를 확인하지 않습니다. 설정의 업데이트 항목이 비활성화되고 "Development build: no update feed."가 표시되는 것이 정상입니다.
 

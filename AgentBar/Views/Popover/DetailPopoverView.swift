@@ -79,17 +79,40 @@ struct DetailPopoverView: View {
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
-                Spacer()
+                .layoutPriority(0)
+                Spacer(minLength: 8)
+                updateFooterButton
                 Button("Quit") {
                     NSApp.terminate(nil)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                .fixedSize()
             }
         }
         .padding()
         .frame(width: Self.popoverWidth)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// "Check for Updates" / "Update to X" / "Install & Relaunch", next to Quit.
+    /// Disabled while Sparkle is busy and in builds without an update feed (Debug).
+    private var updateFooterButton: some View {
+        let availability = updater.availability
+        return Button(action: installUpdate) {
+            Text(availability.footerButtonTitle)
+                .lineLimit(1)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(availability.isPending ? Color.accentColor : Color.secondary)
+        .disabled(!Self.isUpdateButtonEnabled(hasFeed: updater.hasFeed, canCheckForUpdates: updater.canCheckForUpdates))
+        .help(updater.hasFeed ? availability.footerButtonHelp : "Development build: no update feed")
+        .fixedSize()
+        .layoutPriority(1)
+    }
+
+    static func isUpdateButtonEnabled(hasFeed: Bool, canCheckForUpdates: Bool) -> Bool {
+        hasFeed && canCheckForUpdates
     }
 
     private func installUpdate() {

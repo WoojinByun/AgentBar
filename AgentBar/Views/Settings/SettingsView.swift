@@ -125,7 +125,7 @@ struct SettingsView: View {
             .disabled(!updater.hasFeed)
 
             HStack {
-                Button(updater.isUpdatePending ? "Install Update…" : "Check for Updates…") {
+                Button(Self.updateButtonTitle(for: updater.availability)) {
                     updater.checkForUpdates()
                 }
                 .disabled(!updater.canCheckForUpdates)
@@ -144,6 +144,14 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    static func updateButtonTitle(for availability: UpdateAvailability) -> String {
+        switch availability {
+        case .none: return "Check for Updates…"
+        case .available: return "Install Update…"
+        case .readyToInstall: return "Install & Relaunch…"
         }
     }
 
