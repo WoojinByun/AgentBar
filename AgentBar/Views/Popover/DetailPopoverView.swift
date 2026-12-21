@@ -75,13 +75,17 @@ struct DetailPopoverView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Text(Self.versionString)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                    HStack(spacing: 6) {
+                        Text(Self.versionString)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .fixedSize()
+                        updateFooterButton
+                    }
                 }
                 .layoutPriority(0)
                 Spacer(minLength: 8)
-                updateFooterButton
                 Button("Quit") {
                     NSApp.terminate(nil)
                 }
@@ -95,16 +99,17 @@ struct DetailPopoverView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// "Check for Updates" / "Update to X" / "Install & Relaunch", next to Quit.
+    /// One compact capsule button right after the version: "Check for Updates" / "Update to X" /
+    /// "Install & Relaunch", with an SF Symbol. Accent-tinted when an update is pending.
     /// Disabled while Sparkle is busy and in builds without an update feed (Debug).
     private var updateFooterButton: some View {
         let availability = updater.availability
         return Button(action: installUpdate) {
-            Text(availability.footerButtonTitle)
+            Label(availability.footerButtonTitle, systemImage: availability.footerButtonSymbolName)
+                .labelStyle(.titleAndIcon)
                 .lineLimit(1)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(availability.isPending ? Color.accentColor : Color.secondary)
+        .buttonStyle(FooterUpdateButtonStyle(isPending: availability.isPending))
         .disabled(!Self.isUpdateButtonEnabled(hasFeed: updater.hasFeed, canCheckForUpdates: updater.canCheckForUpdates))
         .help(updater.hasFeed ? availability.footerButtonHelp : "Development build: no update feed")
         .fixedSize()
@@ -421,5 +426,33 @@ struct MiniBarView: View {
                     .strokeBorder(Color.white, lineWidth: 1 / max(displayScale, 1))
             )
         }
+    }
+}
+
+/// Small capsule button for the popover footer (caption2 text, subtle fill, accent tint when pending).
+private struct FooterUpdateButtonStyle: ButtonStyle {
+    let isPending: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let tint = isPending ? Color.accentColor : Color.secondary
+        return configuration.label
+            .font(.caption2)
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            // The capsule extends 2pt above/below the text line without adding layout height,
+            // so the footer stays as tall as the plain version line it replaces.
+            .background(
+                Capsule()
+                    .fill(tint.opacity(configuration.isPressed ? 0.28 : (isPending ? 0.18 : 0.12)))
+                    .padding(.vertical, -2)
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(tint.opacity(0.35), lineWidth: 0.5)
+                    .padding(.vertical, -2)
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(Capsule())
     }
 }

@@ -39,6 +39,16 @@ enum UpdateAvailability: Equatable, Sendable {
         }
     }
 
+    /// SF Symbol shown before the footer button title.
+    var footerButtonSymbolName: String {
+        switch self {
+        case .none:
+            return "arrow.triangle.2.circlepath"
+        case .available, .readyToInstall:
+            return "arrow.down.circle.fill"
+        }
+    }
+
     /// Footer button tooltip for this state.
     var footerButtonHelp: String {
         switch self {

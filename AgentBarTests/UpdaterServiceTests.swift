@@ -220,6 +220,12 @@ final class UpdaterServiceTests: XCTestCase {
         )
     }
 
+    func testFooterButtonSymbols() {
+        XCTAssertEqual(UpdateAvailability.none.footerButtonSymbolName, "arrow.triangle.2.circlepath")
+        XCTAssertEqual(UpdateAvailability.available(version: "0.11").footerButtonSymbolName, "arrow.down.circle.fill")
+        XCTAssertEqual(UpdateAvailability.readyToInstall(version: "0.11").footerButtonSymbolName, "arrow.down.circle.fill")
+    }
+
     func testFooterButtonEnabledOnlyWithFeedAndIdleSparkle() {
         XCTAssertTrue(DetailPopoverView.isUpdateButtonEnabled(hasFeed: true, canCheckForUpdates: true))
         XCTAssertFalse(DetailPopoverView.isUpdateButtonEnabled(hasFeed: true, canCheckForUpdates: false))

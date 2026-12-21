@@ -2,6 +2,16 @@
 
 > 개발 기록 1–69는 [DEVLOG-archive.md](DEVLOG-archive.md)에 보관되어 있습니다.
 
+## 개발 기록 115: 업데이트 버튼을 작은 캡슐 버튼으로 바꿔 버전 옆(왼쪽)으로 이동
+
+- **핵심 변경사항**: v0.10 하단에서 `Check for Updates`가 `Quit`과 같은 크기의 plain 텍스트라 버튼이 아니라 흩어진 글자처럼 보였습니다. 업데이트 버튼을 `Last updated` 아래 버전 줄 오른쪽(`v0.11 (N)  [↻ Check for Updates]`)으로 옮기고, 하나의 작은 캡슐 버튼으로 보이게 했습니다. `Quit`은 오른쪽에 혼자 남습니다.
+- **모양**: `FooterUpdateButtonStyle`(`ButtonStyle`)이 caption2 글자 + SF Symbol 아이콘에 옅은 채움과 0.5pt 테두리를 가진 `Capsule`을 그립니다. 평소에는 secondary 색, 업데이트가 있거나 받아 둔 상태(`isPending`)에서는 강조색 채움이 더 진합니다. 비활성(확인 중·Debug 빌드)은 불투명도 0.45, 눌림은 채움이 진해집니다. 캡슐은 음수 세로 패딩으로 글자 줄 위아래 2pt만 넘치게 그려 하단 높이가 늘지 않습니다(처음 세로 패딩으로 만들었더니 팝업이 480pt 상한을 0.5pt 넘겨 기존 테스트가 잡아냈습니다).
+- **상태별 표시**: `Check for Updates`(`arrow.triangle.2.circlepath`, secondary) / `Update to <버전>`·`Update Available`(`arrow.down.circle.fill`, 강조색) / `Install & Relaunch`(`arrow.down.circle.fill`, 강조색). 제목·툴팁·누르면 팝업을 닫고 Sparkle 확인을 실행하는 동작은 그대로입니다. 버튼은 `fixedSize`·`lineLimit(1)`이고 왼쪽 열은 낮은 우선순위라 오류 문구가 길어도 잘리거나 줄바꿈되지 않습니다.
+- **다른 변경사항**: `UpdateAvailability.footerButtonSymbolName` 추가. `MARKETING_VERSION` 0.11(Sparkle은 `CFBundleVersion`=main 커밋 수로 비교하므로 216보다 커집니다).
+- 추가한 테스트: `testFooterButtonSymbols`, `testFooterUpdateButtonStaysInLeftColumnWithoutChangingPopoverSize`(모든 업데이트 상태·긴 오류에서 팝업 너비·높이가 변하지 않음).
+- 화면 확인: 실행 중인 앱은 재실행하지 않았습니다(설치본 v0.10이 새 버튼으로 v0.11을 받아 보는 것이 실사용 확인). 빌드·테스트는 별도 derived data에서 했습니다.
+- 기본 플랜 테스트 409개 중 408개 통과, 1개 건너뜀(`-testPlan AgentBar`)
+
 ## 개발 기록 114: 팝업 하단에 업데이트 버튼 추가, 조용히 받아 둔 업데이트가 드러나지 않던 문제 수정
 
 - **증상**: v0.9(빌드 215)가 12/16 06:43 UTC에 나왔는데 12/21까지 설치본이 v0.8(214)에 머물렀고, 메뉴 막대 점이나 `Update Available` 버튼도 보이지 않았습니다. `SULastCheckTime`은 12/17 03:34 UTC 이후 갱신되지 않았습니다.

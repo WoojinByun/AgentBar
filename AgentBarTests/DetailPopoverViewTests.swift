@@ -110,6 +110,35 @@ final class DetailPopoverViewTests: XCTestCase {
         withExtendedLifetime(rendered.window) {}
     }
 
+    /// The update button sits in the left footer column next to the version, so no update state
+    /// (longest title: "Install & Relaunch") or long error text may widen or grow the footer.
+    func testFooterUpdateButtonStaysInLeftColumnWithoutChangingPopoverSize() {
+        let defaults = UserDefaults(suiteName: "DetailPopoverViewTests.\(UUID().uuidString)")!
+        func fittingSize(error: String?, stage: (UpdaterService) -> Void) -> NSSize {
+            let updater = UpdaterService(hasFeed: true, defaults: defaults)
+            stage(updater)
+            let viewModel = UsageViewModel(providers: [])
+            viewModel.usageData = makeUsageRows(count: 2)
+            viewModel.lastError = error
+            let rendered = renderPopover(viewModel: viewModel, updater: updater)
+            let size = waitForFittingSize(of: rendered.hostingView)
+            withExtendedLifetime(rendered.window) {}
+            return size
+        }
+
+        let idle = fittingSize(error: nil) { _ in }
+        let available = fittingSize(error: nil) { $0.handleScheduledUpdateNotShown(version: "0.11", readyToInstall: false) }
+        let staged = fittingSize(error: nil) { $0.handleUpdateStagedForInstallOnQuit(version: "0.11") }
+        let withError = fittingSize(error: "Claude: The operation couldn't be completed. (NSURLErrorDomain error -1009.)") { _ in }
+
+        for size in [idle, available, staged, withError] {
+            XCTAssertEqual(size.width, DetailPopoverView.popoverWidth, accuracy: 0.5)
+        }
+        XCTAssertEqual(available.height, idle.height, accuracy: 0.5, "Update available must not grow the footer.")
+        XCTAssertEqual(staged.height, idle.height, accuracy: 0.5, "Install & Relaunch must not grow the footer.")
+        XCTAssertGreaterThan(withError.height, 0)
+    }
+
     func testBuyMeACoffeeButtonIsNotShown() {
         let view = DetailPopoverView(viewModel: UsageViewModel(providers: []))
 
@@ -307,9 +336,10 @@ final class DetailPopoverViewTests: XCTestCase {
     }
 
     private func renderPopover(
-        viewModel: UsageViewModel
+        viewModel: UsageViewModel,
+        updater: UpdaterService = .shared
     ) -> (window: NSWindow, hostingView: NSHostingView<DetailPopoverView>) {
-        let rootView = DetailPopoverView(viewModel: viewModel)
+        let rootView = DetailPopoverView(viewModel: viewModel, updater: updater)
         let hostingView = NSHostingView(rootView: rootView)
         let frame = NSRect(x: 0, y: 0, width: DetailPopoverView.popoverWidth, height: 480)
         hostingView.frame = frame
