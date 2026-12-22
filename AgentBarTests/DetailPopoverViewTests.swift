@@ -302,7 +302,7 @@ final class DetailPopoverViewTests: XCTestCase {
         viewModel.usageData = [
             UsageData.mock(service: .claude).withExtraUsage([fable]).withLimitResets([
                 LimitResetCredit(title: "Fable 초기화", count: 1, expiresAt: Date().addingTimeInterval(86_400), description: "d"),
-                LimitResetCredit(title: "주간 한도 초기화", count: 2, expiresAt: nil, description: "d", note: "일시 중지됨"),
+                LimitResetCredit(title: "전체 초기화", count: 2, expiresAt: nil, description: "d", note: "일시 중지됨"),
                 LimitResetCredit(title: "5시간 초기화", count: 0, expiresAt: nil, description: "d"),
             ]),
             UsageData.mock(service: .claude).withExtraUsage([fable]).withLimitResets([

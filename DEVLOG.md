@@ -2,6 +2,18 @@
 
 > 개발 기록 1–69는 [DEVLOG-archive.md](DEVLOG-archive.md)에 보관되어 있습니다.
 
+## 개발 기록 116: Claude 전체 초기화와 Fable 초기화를 따로 표시
+
+- **증상**: 12/22부터 Claude 계정에 12월 "전체 초기화" 1개가 새로 생겼는데, Claude 앱(설정 → 사용량 → 한도 초기화, "2개 사용 가능")은 `전체 초기화`(만료 12/25 16:59)와 `Fable 초기화`(만료 2027/03/09 16:59)를 따로 보여 주는 반면 AgentBar는 둘 다 `Fable 초기화`로 보여 줬습니다.
+- **원인(실제 응답으로 확인)**: 두 계정의 `/api/oauth/usage?cedar_ember=1` 응답에 새 grant `full-reset-2612`("One full limit reset (December 2026)")가 있습니다. `clears`가 `five_hour`, `seven_day`, `seven_day_overage_included`, `seven_day_oauth_apps`, `seven_day_cowork`이고 `gives_back_weekly`는 false입니다. Fable 출시 grant들은 `clears`가 `five_hour`, `seven_day_overage_included`, `gives_back_weekly`가 true입니다. `type`은 모두 "full", `arm`은 모두 null이라 종류를 가르는 값은 `clears`뿐입니다. 개발 기록 113의 `ClaudeLimitResetKind`는 모델 한도(`seven_day_overage_included`)를 `seven_day`보다 먼저 보고 제목을 정해서 전체 초기화도 `Fable 초기화`가 됐고, 같은 제목(같은 행 id)의 두 줄이 생겼습니다.
+- **수정**: `ClaudeLimitResetKind.Category`(`full`/`model`/`fiveHour`/`other`)를 두고 `seven_day`를 채우는 grant를 먼저 `전체 초기화`로 분류합니다(`five_hour` 없이 `seven_day`만 채우면 `주간 한도 초기화`). Claude Code 2.1.354의 `/limit-reset`은 이 종류를 "Weekly limits reset"이라 부르고, Claude 앱은 "전체 초기화"라 부릅니다. 행은 Claude 앱처럼 전체 초기화 → 모델 초기화 → 5시간 → 기타 순서이고, 같은 분류 안에서는 응답 순서를 따릅니다. 종류가 다른 grant는 합치지 않으며, 같은 종류(Fable 출시 grant 3개)만 개수를 합칩니다. "없음"은 그 종류의 grant가 있을 때만, grant가 하나도 없으면 기존처럼 `한도 초기화 없음` 한 줄입니다.
+- **툴팁**: Claude 앱의 ⓘ 문구는 앱이 설치되어 있지 않아 읽지 못했습니다. 전체 초기화는 `clears`로 "5시간 한도와 주간 한도(Fable 포함)를 모두 다시 채웁니다."를 만듭니다(`ClaudeUsageProvider.fullResetDescription`). Fable 초기화는 기존 Claude 앱 문구를 그대로 씁니다.
+- **다른 변경사항**: `LimitResetCredit.id`를 저장 속성으로 바꿔, 제목이 같은 서로 다른 종류(예: 한도 도달이 필요한 5시간 초기화)도 행 id가 겹치지 않게 했습니다(`5시간 초기화#2`). README 초기화권 설명 갱신. `MARKETING_VERSION` 0.12.
+- **실제 표시**: C1 `전체 초기화 ×1 · ~12/25(금) 16:59`, `Fable 초기화 ×1 · ~03/09(화) 16:59` / C2 `전체 초기화 ×1 · ~12/25(금) 16:59`, `Fable 초기화 없음`. 12/25 이후 전체 초기화 행은 사라집니다.
+- 추가한 테스트: `testLiveFullResetAndFableResetGetSeparateRows`(12/22 실제 응답, id 익명화), `testKindsSharingATitleKeepUniqueRowIDs`. 기존 테스트의 `주간 한도 초기화` 기대값을 `전체 초기화`로, 순서를 전체 초기화 먼저로 고쳤습니다.
+- 화면 확인: 실행 중인 앱은 재실행하지 않았습니다. 빌드·테스트는 별도 derived data에서 했습니다.
+- 기본 플랜 테스트 411개 중 410개 통과, 1개 건너뜀(`-testPlan AgentBar`)
+
 ## 개발 기록 115: 업데이트 버튼을 작은 캡슐 버튼으로 바꿔 버전 옆(왼쪽)으로 이동
 
 - **핵심 변경사항**: v0.10 하단에서 `Check for Updates`가 `Quit`과 같은 크기의 plain 텍스트라 버튼이 아니라 흩어진 글자처럼 보였습니다. 업데이트 버튼을 `Last updated` 아래 버전 줄 오른쪽(`v0.11 (N)  [↻ Check for Updates]`)으로 옮기고, 하나의 작은 캡슐 버튼으로 보이게 했습니다. `Quit`은 오른쪽에 혼자 남습니다.

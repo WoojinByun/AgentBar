@@ -226,9 +226,25 @@ private struct LossyLimit: Decodable {
     }
 }
 
-/// What a grant's resets refill, which names its row. Grants of the same kind share a row.
+/// What a grant's resets refill, which names its row. Only grants of the exact same kind
+/// share a row: the Claude app lists a full reset and a Fable reset separately.
 struct ClaudeLimitResetKind: Hashable, Sendable {
-    /// Display name of the model whose weekly allowance the reset refills ("Fable").
+    /// Row family, in the order the Claude app lists them.
+    enum Category: Int, Comparable, Sendable {
+        /// Clears the account-wide weekly limit (`seven_day`): the app's "전체 초기화".
+        case full
+        /// Clears one model's weekly allowance ("Fable 초기화").
+        case model
+        /// Clears only the 5-hour limit.
+        case fiveHour
+        case other
+
+        static func < (lhs: Category, rhs: Category) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    let category: Category
+    /// For `.model`, the model whose allowance the reset refills ("Fable"); for `.full`,
+    /// the model-scoped weekly limit it refills along with the weekly limit, if any.
     let modelName: String?
     let clears: Set<String>
     let givesBackWeekly: Bool
@@ -253,30 +269,56 @@ struct ClaudeLimitResetKind: Hashable, Sendable {
                 $0?.range(of: name, options: .caseInsensitive) != nil
             }
         }
-        if let scoped = clears.sorted().compactMap({ Self.scopedClears[$0] }).first {
-            modelName = scoped ?? mentioned ?? modelNames.first ?? "Fable"
-        } else if grant.clears == nil {
+        let scopedModel = clears.sorted().compactMap { Self.scopedClears[$0] }.first
+            .map { $0 ?? mentioned ?? modelNames.first ?? "Fable" }
+
+        if clears.contains("seven_day") {
+            // Live 2026-12-22 "One full limit reset (December 2026)" clears five_hour,
+            // seven_day and every scoped weekly limit with gives_back_weekly false. Every
+            // grant reports type "full", so only `clears` tells it from a Fable reset.
+            category = .full
+            modelName = scopedModel
+        } else if let scopedModel {
+            category = .model
+            modelName = scopedModel
+        } else if grant.clears == nil, let mentioned {
             // Cached before `clears` was kept: only the id/label can name the model.
+            category = .model
             modelName = mentioned
+        } else if clears == ["five_hour"] {
+            category = .fiveHour
+            modelName = nil
         } else {
+            category = .other
             modelName = nil
         }
     }
 
+    /// Row title as the Claude app's usage settings name it ("전체 초기화", "Fable 초기화").
     var title: String {
-        if let modelName { return "\(modelName) 초기화" }
-        if clears.contains("seven_day") { return "주간 한도 초기화" }
-        if clears == ["five_hour"] { return "5시간 초기화" }
-        return "한도 초기화"
+        switch category {
+        case .full: return clears.contains("five_hour") ? "전체 초기화" : "주간 한도 초기화"
+        case .model: return "\(modelName ?? "모델") 초기화"
+        case .fiveHour: return "5시간 초기화"
+        case .other: return "한도 초기화"
+        }
     }
 
     var description: String {
-        // A grant cached without `clears` was the 5h + model reset of v0.8.
-        let effective = clears.isEmpty && modelName != nil ? ["five_hour"] : clears
-        let gives = givesBackWeekly || (clears.isEmpty && modelName != nil)
-        var text = ClaudeUsageProvider.limitResetDescription(
-            clears: effective, modelName: modelName, givesBackWeekly: gives
-        )
+        var text: String
+        switch category {
+        case .full:
+            text = ClaudeUsageProvider.fullResetDescription(clears: clears, modelName: modelName)
+        case .model where clears.isEmpty:
+            // A grant cached without `clears` was the 5h + model reset of v0.8.
+            text = ClaudeUsageProvider.limitResetDescription(
+                clears: ["five_hour"], modelName: modelName, givesBackWeekly: true
+            )
+        default:
+            text = ClaudeUsageProvider.limitResetDescription(
+                clears: clears, modelName: modelName, givesBackWeekly: givesBackWeekly
+            )
+        }
         if requiresLimit { text += " 한도에 도달했을 때만 사용할 수 있습니다." }
         return text
     }
@@ -641,10 +683,12 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
     }
 
     /// One row per kind of reset, titled and described from what its grants refill
-    /// (`clears`), the way Claude Code's `/limit-reset` names them ("Fable reset",
-    /// "5-hour reset", "Weekly limits reset", "Limits reset"). Grants past `ends_at`
-    /// drop out; a kind whose unexpired grants are all used up reads "… 없음", and an
-    /// account with no unexpired grant at all gets a single "한도 초기화 없음".
+    /// (`clears`) the way the Claude app's usage settings list them: "전체 초기화" (clears
+    /// the weekly limit; Claude Code's "Weekly limits reset") first, then model resets
+    /// ("Fable 초기화"), "5시간 초기화" and "한도 초기화". Grants of different kinds never
+    /// share a row. Grants past `ends_at` drop out; a kind whose unexpired grants are all
+    /// used up reads "… 없음", and an account with no unexpired grant at all gets a
+    /// single "한도 초기화 없음".
     static func limitResets(
         from grants: [ClaudeLimitResetStatus.Grant],
         modelNames: [String],
@@ -669,10 +713,23 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
             groups[kind, default: []].append(grant)
         }
 
-        return order.map { kind in
+        // Stable sort keeps the response order within a category.
+        let sorted = order.enumerated().sorted {
+            ($0.element.category, $0.offset) < ($1.element.category, $1.offset)
+        }.map(\.element)
+        var usedIDs: Set<String> = []
+        return sorted.map { kind in
             let group = groups[kind] ?? []
             let left = group.filter { ($0.resets_left ?? 0) > 0 }
+            // Two kinds can share a title (e.g. one needs a limit hit first); rows need unique ids.
+            var id = kind.title
+            var suffix = 2
+            while !usedIDs.insert(id).inserted {
+                id = "\(kind.title)#\(suffix)"
+                suffix += 1
+            }
             return LimitResetCredit(
+                id: id,
                 title: kind.title,
                 count: left.reduce(0) { $0 + ($1.resets_left ?? 0) },
                 expiresAt: left.compactMap { $0.ends_at.flatMap(DateUtils.parseISO8601) }.min(),
@@ -727,6 +784,17 @@ final class ClaudeUsageProvider: UsageProviderProtocol, @unchecked Sendable {
             text += " 주간 사용량 전체가 초기화되지는 않습니다."
         }
         return text
+    }
+
+    /// Tooltip for a reset that clears the weekly limit. The Claude app's ⓘ text for
+    /// "전체 초기화" could not be read (app not installed), so it is generated from
+    /// `clears`: "5시간 한도와 주간 한도(Fable 포함)를 모두 다시 채웁니다."
+    static func fullResetDescription(clears: Set<String>, modelName: String?) -> String {
+        let weekly = modelName.map { "주간 한도(\($0) 포함)" } ?? "주간 한도"
+        guard clears.contains("five_hour") else {
+            return "\(weekly)\(KoreanParticle.object(after: "주간 한도")) 다시 채웁니다."
+        }
+        return "5시간 한도\(KoreanParticle.and(after: "5시간 한도")) \(weekly)\(KoreanParticle.object(after: "주간 한도")) 모두 다시 채웁니다."
     }
 
     // MARK: - Model-scoped weekly limits

@@ -1708,6 +1708,70 @@ final class ClaudeUsageProviderTests: XCTestCase {
         )])
     }
 
+    /// Live C1 on 2026-12-22 (ids anonymized): a December full reset next to the Fable
+    /// launch grants. The Claude app lists "전체 초기화" and "Fable 초기화" separately.
+    private static let liveFullAndFableJSON = """
+    [{"id": "full-reset-xxxx", "label": "One full limit reset (December 2026)", "resets_total": 1, "resets_left": 1,
+      "starts_at": "2026-12-21T19:00:00+00:00", "ends_at": "2026-12-25T07:59:00+00:00",
+      "clears": ["five_hour", "seven_day", "seven_day_overage_included", "seven_day_oauth_apps", "seven_day_cowork"],
+      "paused": false, "usable_now": true, "use_requires_limit": false,
+      "percent_used": {"five_hour": 10, "seven_day": 38, "seven_day_overage_included": 29}, "blocking": [], "arm": null,
+      "type": "full", "unavailable_reason": null, "gives_back_weekly": false},
+     {"id": "launch-xxxx-fable", "label": "New model launch: one Fable reset for Max, Team Premium and Enterprise Premium",
+      "resets_total": 1, "resets_left": 0, "starts_at": "2026-11-09T18:00:00+00:00", "ends_at": "2027-03-09T07:59:00+00:00",
+      "clears": ["five_hour", "seven_day_overage_included"], "paused": false, "usable_now": false, "use_requires_limit": false,
+      "percent_used": {"five_hour": 10, "seven_day_overage_included": 29, "seven_day": 38}, "blocking": [], "arm": null,
+      "type": "full", "unavailable_reason": "unavailable", "gives_back_weekly": true},
+     {"id": "launch-xxxx-fable-12mo", "label": "New model launch: one more Fable reset at 12 months' tenure",
+      "resets_total": 1, "resets_left": 0, "starts_at": "2026-11-09T18:00:00+00:00", "ends_at": "2027-03-09T07:59:00+00:00",
+      "clears": ["five_hour", "seven_day_overage_included"], "paused": false, "usable_now": false, "use_requires_limit": false,
+      "blocking": [], "arm": null, "type": "full", "unavailable_reason": "unavailable", "gives_back_weekly": true},
+     {"id": "launch-xxxx-fable-6mo", "label": "New model launch: one more Fable reset at 6 months' tenure",
+      "resets_total": 1, "resets_left": 1, "starts_at": "2026-11-09T18:00:00+00:00", "ends_at": "2027-03-09T07:59:00+00:00",
+      "clears": ["five_hour", "seven_day_overage_included"], "paused": false, "usable_now": true, "use_requires_limit": false,
+      "blocking": [], "arm": null, "type": "full", "unavailable_reason": null, "gives_back_weekly": true}]
+    """
+
+    private static let fullResetDescription = "5시간 한도와 주간 한도(Fable 포함)를 모두 다시 채웁니다."
+
+    func testLiveFullResetAndFableResetGetSeparateRows() throws {
+        let grants = try JSONDecoder().decode(
+            [ClaudeLimitResetStatus.Grant].self, from: Data(Self.liveFullAndFableJSON.utf8)
+        )
+        let rows = ClaudeUsageProvider.limitResets(from: grants, modelNames: ["Fable"], now: Self.resetNow)
+        XCTAssertEqual(rows, [
+            LimitResetCredit(
+                title: "전체 초기화", count: 1, expiresAt: DateUtils.parseISO8601("2026-12-25T07:59:00+00:00"),
+                description: Self.fullResetDescription
+            ),
+            LimitResetCredit(
+                title: "Fable 초기화", count: 1, expiresAt: DateUtils.parseISO8601("2027-03-09T07:59:00+00:00"),
+                description: Self.fableResetDescription
+            ),
+        ])
+
+        // Live C2 the same day: the full reset left, its only Fable grant used.
+        let c2 = ClaudeUsageProvider.limitResets(from: Array(grants.prefix(2)), modelNames: ["Fable"], now: Self.resetNow)
+        XCTAssertEqual(c2.map(\.title), ["전체 초기화", "Fable 초기화"])
+        XCTAssertEqual(c2.map(\.count), [1, 0], "Fable 초기화 없음 stays next to the full reset")
+
+        // After the full reset expires only the Fable row is left.
+        let later = ClaudeUsageProvider.limitResets(
+            from: grants, modelNames: ["Fable"], now: DateUtils.parseISO8601("2026-12-26T00:00:00+00:00")!
+        )
+        XCTAssertEqual(later.map(\.title), ["Fable 초기화"])
+    }
+
+    func testKindsSharingATitleKeepUniqueRowIDs() {
+        let rows = ClaudeUsageProvider.limitResets(from: [
+            Self.grant("session-a", left: 1, clears: ["five_hour"], givesBackWeekly: false),
+            Self.grant("session-b", left: 1, clears: ["five_hour"], givesBackWeekly: false,
+                       usableNow: false, reason: "needs_limit", requiresLimit: true),
+        ], modelNames: [], now: Self.resetNow)
+        XCTAssertEqual(rows.map(\.title), ["5시간 초기화", "5시간 초기화"])
+        XCTAssertEqual(Set(rows.map(\.id)).count, 2)
+    }
+
     func testFiveHourAndWeeklyGrantsGetTheirOwnTitlesAndDescriptions() {
         let rows = ClaudeUsageProvider.limitResets(from: [
             Self.grant("weekly-1", left: 1, endsAt: "2027-01-31T00:00:00+00:00",
@@ -1716,11 +1780,11 @@ final class ClaudeUsageProviderTests: XCTestCase {
             Self.grant("other-1", left: 1, clears: ["seven_day_cowork"], givesBackWeekly: false),
         ], modelNames: ["Fable"], now: Self.resetNow)
 
-        XCTAssertEqual(rows.map(\.title), ["주간 한도 초기화", "5시간 초기화", "한도 초기화"])
+        XCTAssertEqual(rows.map(\.title), ["전체 초기화", "5시간 초기화", "한도 초기화"])
         XCTAssertEqual(rows.map(\.count), [1, 2, 1])
         XCTAssertEqual(rows[0].expiresAt, DateUtils.parseISO8601("2027-01-31T00:00:00+00:00"))
         XCTAssertNil(rows[1].expiresAt)
-        XCTAssertEqual(rows[0].description, "5시간 한도와 주간 한도를 다시 채웁니다.")
+        XCTAssertEqual(rows[0].description, "5시간 한도와 주간 한도를 모두 다시 채웁니다.")
         XCTAssertEqual(rows[1].description, "5시간 한도를 다시 채웁니다. 주간 사용량 전체가 초기화되지는 않습니다.")
         XCTAssertEqual(rows[2].description, "사용 한도를 다시 채웁니다. 주간 사용량 전체가 초기화되지는 않습니다.")
     }
@@ -1732,9 +1796,9 @@ final class ClaudeUsageProviderTests: XCTestCase {
             Self.grant("launch-opus", left: 1, clears: ["five_hour", "seven_day_opus"]),
         ], modelNames: ["Fable"], now: Self.resetNow)
 
-        XCTAssertEqual(rows.map(\.title), ["Fable 초기화", "주간 한도 초기화", "Opus 초기화"])
-        XCTAssertEqual(rows.map(\.count), [0, 1, 1])
-        XCTAssertNil(rows[0].expiresAt, "a kind with none left shows no expiry")
+        XCTAssertEqual(rows.map(\.title), ["전체 초기화", "Fable 초기화", "Opus 초기화"], "full reset first")
+        XCTAssertEqual(rows.map(\.count), [1, 0, 1])
+        XCTAssertNil(rows[1].expiresAt, "a kind with none left shows no expiry")
         XCTAssertEqual(
             rows[2].description,
             "5시간 한도와 Opus 허용량을 다시 채우고, 주간 한도에서 차감된 Opus 사용분을 되돌려 드립니다. 주간 사용량 전체가 초기화되지는 않습니다."

@@ -124,7 +124,11 @@ struct LimitResetCredit: Equatable, Identifiable, Sendable {
     /// Short reason the reset can't be used right now ("일시 중지됨"), when known.
     let note: String?
 
-    init(title: String, count: Int, expiresAt: Date?, description: String, note: String? = nil) {
+    /// Row identity; the title unless two rows share one.
+    let id: String
+
+    init(id: String? = nil, title: String, count: Int, expiresAt: Date?, description: String, note: String? = nil) {
+        self.id = id ?? title
         self.title = title
         self.count = count
         self.expiresAt = expiresAt
@@ -132,7 +136,6 @@ struct LimitResetCredit: Equatable, Identifiable, Sendable {
         self.note = note
     }
 
-    var id: String { title }
     var isAvailable: Bool { count > 0 }
 
     /// Tooltip: what the reset does, then why it can't be used now (if known).
