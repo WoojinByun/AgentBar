@@ -12,6 +12,7 @@
 - **실제 표시**: C1 `전체 초기화 ×1 · ~12/25(금) 16:59`, `Fable 초기화 ×1 · ~03/09(화) 16:59` / C2 `전체 초기화 ×1 · ~12/25(금) 16:59`, `Fable 초기화 없음`. 12/25 이후 전체 초기화 행은 사라집니다.
 - 추가한 테스트: `testLiveFullResetAndFableResetGetSeparateRows`(12/22 실제 응답, id 익명화), `testKindsSharingATitleKeepUniqueRowIDs`. 기존 테스트의 `주간 한도 초기화` 기대값을 `전체 초기화`로, 순서를 전체 초기화 먼저로 고쳤습니다.
 - 화면 확인: 실행 중인 앱은 재실행하지 않았습니다. 빌드·테스트는 별도 derived data에서 했습니다.
+- **릴리스 러너 변경**: v0.12 태그의 Release 워크플로가 `macos-latest`(arm64) 러너를 15분 동안 받지 못해 세 번 연속 취소됐습니다("not acquired by Runner … capacity constraints … macOS arm64"). Release와 Signing Guards를 Intel 러너 `macos-15-intel`로 옮기고, 설치된 Xcode 중 가장 새 버전(베타 제외)을 `xcode-select`로 고르는 단계를 넣었습니다. 유니버설 빌드라 호스트 아키텍처와 무관합니다. v0.12 태그는 그대로 두고 `workflow_dispatch`(publish=true)로 게시했습니다.
 - 기본 플랜 테스트 411개 중 410개 통과, 1개 건너뜀(`-testPlan AgentBar`)
 
 ## 개발 기록 115: 업데이트 버튼을 작은 캡슐 버튼으로 바꿔 버전 옆(왼쪽)으로 이동

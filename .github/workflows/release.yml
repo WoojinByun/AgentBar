@@ -28,7 +28,9 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-latest
+    # Intel pool: hosted macOS arm64 runners (macos-latest) went unacquired for 15 min three
+    # times on 2026-12-22 (capacity). The universal build does not depend on the host arch.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - name: Resolve version
@@ -57,6 +59,13 @@ jobs:
           # Full history: CFBundleVersion = git rev-list --count HEAD, and tags for release notes.
           fetch-depth: 0
           ref: ${{ steps.version.outputs.publish == '1' && format('refs/tags/v{0}', steps.version.outputs.version) || github.ref }}
+
+      - name: Select newest Xcode
+        run: |
+          set -euo pipefail
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)
+          echo "Using $xcode"
+          sudo xcode-select -s "$xcode/Contents/Developer"
 
       - name: Show toolchain
         run: |
