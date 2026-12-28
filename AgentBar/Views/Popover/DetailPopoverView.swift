@@ -131,21 +131,7 @@ struct DetailPopoverView: View {
     }
 
     static func sortedForDisplay(_ usageData: [UsageData]) -> [UsageData] {
-        let serviceOrder: [ServiceType] = [.claude, .codex, .gemini, .copilot, .cursor, .opencode, .zai]
-        return usageData.sorted { lhs, rhs in
-            let lhsScore = max(lhs.fiveHourUsage.percentage, lhs.weeklyUsage?.percentage ?? 0)
-            let rhsScore = max(rhs.fiveHourUsage.percentage, rhs.weeklyUsage?.percentage ?? 0)
-            if lhsScore != rhsScore {
-                return lhsScore > rhsScore
-            }
-
-            let lhsRank = serviceOrder.firstIndex(of: lhs.service) ?? serviceOrder.count
-            let rhsRank = serviceOrder.firstIndex(of: rhs.service) ?? serviceOrder.count
-            if lhsRank != rhsRank {
-                return lhsRank < rhsRank
-            }
-            return lhs.accountSortIndex < rhs.accountSortIndex
-        }
+        UsageData.displayOrdered(usageData)
     }
 
     #if DEBUG

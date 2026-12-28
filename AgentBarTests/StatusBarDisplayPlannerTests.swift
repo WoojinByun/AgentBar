@@ -112,6 +112,18 @@ final class StatusBarDisplayPlannerTests: XCTestCase {
         XCTAssertEqual(ranked.map(\.service), [.claude, .codex, .zai])
     }
 
+    func testRanksAccountsByLabelAndKeepsServiceTogether() {
+        let services = [
+            makeUsage(service: .claude, fiveHourPct: 0.71, accountLabel: "C2", accountIndex: 0),
+            makeUsage(service: .codex, fiveHourPct: 0.50),
+            makeUsage(service: .claude, fiveHourPct: 0.30, accountLabel: "C1", accountIndex: 1)
+        ]
+
+        let ranked = StatusBarDisplayPlanner.rankedServices(from: services)
+        XCTAssertEqual(ranked.map(\.service), [.claude, .claude, .codex])
+        XCTAssertEqual(ranked.map(\.accountLabel), ["C1", "C2", nil])
+    }
+
     func testTopPriorityHoldIsLongerThanStepHold() {
         XCTAssertGreaterThan(
             StatusBarDisplayPlanner.topPriorityHoldSeconds,
@@ -183,7 +195,9 @@ final class StatusBarDisplayPlannerTests: XCTestCase {
         service: ServiceType,
         fiveHourPct: Double,
         weeklyPct: Double = 0,
-        available: Bool = true
+        available: Bool = true,
+        accountLabel: String? = nil,
+        accountIndex: Int? = nil
     ) -> UsageData {
         UsageData(
             service: service,
@@ -200,7 +214,9 @@ final class StatusBarDisplayPlannerTests: XCTestCase {
                 resetTime: nil
             ),
             lastUpdated: Date(),
-            isAvailable: available
+            isAvailable: available,
+            accountLabel: accountLabel,
+            accountIndex: accountIndex
         )
     }
 }

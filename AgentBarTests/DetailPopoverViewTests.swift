@@ -173,6 +173,55 @@ final class DetailPopoverViewTests: XCTestCase {
         XCTAssertEqual(sorted.map(\.service), [.claude, .codex, .zai])
     }
 
+    func testSortedForDisplayOrdersAccountsByLabelRegardlessOfUsage() {
+        let rows = [
+            makeAccountUsage(label: "C2", index: 0, fiveHourPct: 0.71),
+            makeAccountUsage(label: "C1", index: 1, fiveHourPct: 0.30)
+        ]
+
+        let sorted = DetailPopoverView.sortedForDisplay(rows)
+
+        XCTAssertEqual(sorted.map(\.accountLabel), ["C1", "C2"])
+    }
+
+    func testSortedForDisplayComparesAccountLabelsNaturallyIgnoringCase() {
+        let rows = [
+            makeAccountUsage(label: "C10", index: 0, fiveHourPct: 0.90),
+            makeAccountUsage(label: "c2", index: 1, fiveHourPct: 0.10),
+            makeAccountUsage(label: "C1", index: 2, fiveHourPct: 0.20)
+        ]
+
+        let sorted = DetailPopoverView.sortedForDisplay(rows)
+
+        XCTAssertEqual(sorted.map(\.accountLabel), ["C1", "c2", "C10"])
+    }
+
+    func testSortedForDisplayKeepsServiceGroupTogether() {
+        let rows = [
+            makeAccountUsage(label: "C1", index: 0, fiveHourPct: 0.30),
+            UsageData.mock(service: .codex, fiveHourPct: 0.50, weeklyPct: 0),
+            makeAccountUsage(label: "C2", index: 1, fiveHourPct: 0.71),
+            UsageData.mock(service: .gemini, fiveHourPct: 0.90, weeklyPct: 0)
+        ]
+
+        let sorted = DetailPopoverView.sortedForDisplay(rows)
+
+        XCTAssertEqual(sorted.map(\.service), [.gemini, .claude, .claude, .codex])
+        XCTAssertEqual(sorted.compactMap(\.accountLabel), ["C1", "C2"])
+    }
+
+    func testSortedForDisplayKeepsUnlabelledAccountAtItsPosition() {
+        let rows = [
+            makeAccountUsage(label: "B", index: 0, fiveHourPct: 0.10),
+            makeAccountUsage(label: nil, index: 1, fiveHourPct: 0.90),
+            makeAccountUsage(label: "A", index: 2, fiveHourPct: 0.20)
+        ]
+
+        let sorted = DetailPopoverView.sortedForDisplay(rows)
+
+        XCTAssertEqual(sorted.map(\.accountLabel), ["A", nil, "B"])
+    }
+
     func testSortedForDisplayKeepsUnavailableRows() {
         let unavailable = UsageData(
             service: .claude,
@@ -326,6 +375,18 @@ final class DetailPopoverViewTests: XCTestCase {
         XCTAssertGreaterThan(fittingSize.height - scrollFrame.height, 80, "header and footer stay outside the list")
 
         withExtendedLifetime(rendered.window) {}
+    }
+
+    private func makeAccountUsage(label: String?, index: Int, fiveHourPct: Double) -> UsageData {
+        UsageData(
+            service: .claude,
+            fiveHourUsage: UsageMetric(used: fiveHourPct * 100, total: 100, unit: .percent, resetTime: nil),
+            weeklyUsage: nil,
+            lastUpdated: Date(),
+            isAvailable: true,
+            accountLabel: label,
+            accountIndex: index
+        )
     }
 
     private func makeUsageRows(count: Int) -> [UsageData] {

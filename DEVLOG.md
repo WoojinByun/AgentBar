@@ -2,6 +2,17 @@
 
 > 개발 기록 1–69는 [DEVLOG-archive.md](DEVLOG-archive.md)에 보관되어 있습니다.
 
+## 개발 기록 117: 같은 서비스의 계정 행을 사용량이 아닌 이름순으로 고정
+
+- **증상**: Claude 계정 `C1`·`C2`의 순서가 계속 뒤바뀌었습니다. 팝업에서 C2(71%)가 C1(30%) 위에 올라왔습니다.
+- **원인**: `DetailPopoverView.sortedForDisplay`와 `StatusBarDisplayPlanner.rankedServices`가 모든 행을 사용률 → 서비스 순서 → `accountSortIndex`로 정렬해, 더 많이 쓴 계정이 위로 올라갔습니다.
+- **수정**: 두 화면이 함께 쓰는 `UsageData.displayOrdered(_:)`를 추가했습니다. 서비스끼리는 기존처럼 가장 많이 쓴 행이 있는 서비스가 먼저(같으면 고정 서비스 순서)이고, 같은 서비스의 행은 항상 붙어 있으며 `accountLabel` 자연 정렬(대소문자 무시, `C2` < `C10`), 같으면 `accountSortIndex` 순서입니다. 이름이 없는 행은 `accountSortIndex` 위치를 유지합니다.
+- **달라지는 점**: 메뉴 막대도 같은 서비스의 막대가 붙어 있으므로, 다른 서비스가 두 계정 사이의 사용률이어도 그 사이에 끼지 않습니다.
+- **다른 변경사항**: README의 메뉴 막대 정렬 설명 갱신. `MARKETING_VERSION` 0.13.
+- 추가한 테스트: `testSortedForDisplayOrdersAccountsByLabelRegardlessOfUsage`, `testSortedForDisplayComparesAccountLabelsNaturallyIgnoringCase`, `testSortedForDisplayKeepsServiceGroupTogether`, `testSortedForDisplayKeepsUnlabelledAccountAtItsPosition`, `testRanksAccountsByLabelAndKeepsServiceTogether`
+- 화면 확인: 실행 중인 앱은 재실행하지 않았고 팝업과 메뉴 막대를 화면에서 확인하지 않았습니다. 빌드·테스트는 별도 derived data에서 했습니다.
+- 기본 플랜 테스트 416개 중 415개 통과, 1개 건너뜀(`-testPlan AgentBar`)
+
 ## 개발 기록 116: Claude 전체 초기화와 Fable 초기화를 따로 표시
 
 - **증상**: 12/22부터 Claude 계정에 12월 "전체 초기화" 1개가 새로 생겼는데, Claude 앱(설정 → 사용량 → 한도 초기화, "2개 사용 가능")은 `전체 초기화`(만료 12/25 16:59)와 `Fable 초기화`(만료 2027/03/09 16:59)를 따로 보여 주는 반면 AgentBar는 둘 다 `Fable 초기화`로 보여 줬습니다.

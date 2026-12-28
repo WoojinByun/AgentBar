@@ -103,6 +103,52 @@ struct UsageData: Identifiable, Sendable {
     }
 }
 
+extension UsageData {
+    /// Row order shared by the popover and the menu bar. Services are ranked by their busiest
+    /// row, then by the fixed service order; rows of one service stay together in account
+    /// order, so usage never changes the order between accounts.
+    static func displayOrdered(_ rows: [UsageData]) -> [UsageData] {
+        let serviceOrder: [ServiceType] = [.claude, .codex, .gemini, .copilot, .cursor, .opencode, .zai]
+        func rank(_ service: ServiceType) -> Int {
+            serviceOrder.firstIndex(of: service) ?? serviceOrder.count
+        }
+        func score(_ group: [UsageData]) -> Double {
+            group.map(\.usageScore).max() ?? 0
+        }
+        let groups: [(key: ServiceType, value: [UsageData])] = Dictionary(grouping: rows, by: \.service)
+            .sorted { lhs, rhs in
+                let lhsScore = score(lhs.value)
+                let rhsScore = score(rhs.value)
+                return lhsScore != rhsScore ? lhsScore > rhsScore : rank(lhs.key) < rank(rhs.key)
+            }
+        return groups.flatMap { accountOrdered($0.value) }
+    }
+
+    /// Accounts by label in natural, case-insensitive order ("C2" before "C10"), ties by
+    /// account position. A row without a label keeps its account position.
+    private static func accountOrdered(_ rows: [UsageData]) -> [UsageData] {
+        let byPosition = rows.sorted { $0.accountSortIndex < $1.accountSortIndex }
+        var labelled = byPosition
+            .filter { $0.accountLabel != nil }
+            .sorted { lhs, rhs in
+                let order = (lhs.accountLabel ?? "").compare(
+                    rhs.accountLabel ?? "",
+                    options: [.caseInsensitive, .numeric]
+                )
+                return order == .orderedSame
+                    ? lhs.accountSortIndex < rhs.accountSortIndex
+                    : order == .orderedAscending
+            }
+            .makeIterator()
+        return byPosition.map { $0.accountLabel == nil ? $0 : labelled.next() ?? $0 }
+    }
+
+    /// Higher of the two window percentages.
+    private var usageScore: Double {
+        max(fiveHourUsage.percentage, weeklyUsage?.percentage ?? 0)
+    }
+}
+
 /// A usage metric with its own row label.
 struct NamedUsageMetric: Identifiable, Sendable {
     let label: String
